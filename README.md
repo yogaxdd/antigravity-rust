@@ -21,15 +21,17 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.1** (self-update dari GitHub Releases + system tray +
-perintah `antigravity` dari cmd; v0.2: fast switch account +
-auto-provision core).
-Tes pertama di LOQ (22 Des 2026, v0.1): jendela terbuka dan core
-berhasil spawn, tapi WebView2 menampilkan `ERR_SSL_PROTOCOL_ERROR` —
-core ternyata melayani plain HTTP di port loopback-nya, bukan HTTPS
-self-signed seperti asumsi v0.1. v0.1.1 mem-probe skema (http/https)
-sebelum navigasi dan membuka splash gelap bergaya Antigravity selama
-core menyala. UI core kebuka penuh setelah probe, login profil baru,
+Status: **v0.2.2** (fix black screen "unauthorized": host memilih
+port HTTPS UI core, bukan port HTTP RPC; v0.2.1: self-update dari
+GitHub Releases + system tray + perintah `antigravity` dari cmd;
+v0.2: fast switch account + auto-provision core).
+Tes LOQ v0.2.1 (22 Des 2026): jendela hitam dengan teks
+`unauthorized` — host salah memilih port HTTP RPC core (root-nya
+memang membalas unauthorized), padahal UI dilayani port HTTPS core.
+v0.2.2 mengumpulkan semua kandidat port dari output/log core,
+mengklasifikasikannya (petunjuk log + probe skema), dan memilih port
+HTTPS untuk UI; port HTTP hanya fallback terakhir. Splash gelap
+bergaya Antigravity tampil selama core menyala. UI core kebuka penuh setelah probe, login profil baru,
 switch saat jalan, auto-provision, self-update, dan tray
 **belum terverifikasi** di LOQ;
 lihat daftar di bawah.
@@ -283,11 +285,11 @@ Jangan percaya klaim ringan sebelum angka ini ada. Di LOQ:
 Ukur juga setelah satu sesi agent nyata, bukan cuma idle — core bisa
 tumbuh saat indexing/tool berjalan.
 
-## Belum terverifikasi (v0.2.1)
+## Belum terverifikasi (v0.2.2)
 
-Sudah terbukti dari tes LOQ pertama: jendela terbuka, core spawn, port
-ter-parse, dan skema core di mesin itu plain HTTP (bukan HTTPS).
-Sisanya baru terbukti setelah tes v0.2.1 di LOQ:
+Sudah terbukti dari tes LOQ: jendela terbuka, core spawn, dan port
+HTTP RPC core membalas `unauthorized` di root (v0.2.1 black screen).
+Sisanya baru terbukti setelah tes v0.2.2 di LOQ:
 
 - **Auto-provision core**: resolusi URL dari halaman download/feed,
   unduhan + progres, verifikasi Authenticode Google LLC, dan install
@@ -298,8 +300,10 @@ Sisanya baru terbukti setelah tes v0.2.1 di LOQ:
   dengan home profil), Ctrl+Shift+A saat UI jalan, dan isolasi token
   antar-profil belum terverifikasi di LOQ.
 
-- **UI kebuka setelah probe**: belum terverifikasi. Probe + build hijau
-  bukan bukti UI tampil; bridge storage bisa jadi penghalang berikutnya.
+- **UI kebuka di port HTTPS**: belum terverifikasi. Fix pemilihan
+  port + build hijau bukan bukti UI tampil; bridge storage bisa jadi
+  penghalang berikutnya. Bila masih hitam/unauthorized, log host
+  mencatat semua kandidat port + klasifikasinya.
 
 - **Bridge storage UI**: shim menyediakan `window.__APP_CONFIG__`,
   `__AG_ENDPOINTS__`, `__AG_CSRF__`, tema, `nativeStorage` berbasis

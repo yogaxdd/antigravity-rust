@@ -1,4 +1,4 @@
-//! AgyHost v0.2.1 — host Rust ringan pengganti Electron untuk Antigravity.
+//! AgyHost v0.2.2 — host Rust ringan pengganti Electron untuk Antigravity.
 //!
 //! Arsitektur (pilihan A): UI/host = Rust + wry/tao + WebView2,
 //! core agent = `language_server.exe` Go milik Google. Repo/ZIP ini
@@ -16,6 +16,11 @@
 //! verifikasi SHA-256 digest API), system tray (tutup jendela =
 //! sembunyi ke tray, core tetap jalan), dan perintah `antigravity`
 //! dari cmd/PowerShell lewat shim + PATH user (--install-cli).
+//!
+//! v0.2.2: fix black screen "unauthorized" — core membuka port HTTP
+//! RPC dan port HTTPS UI; host kini mengumpulkan semua kandidat port,
+//! mengklasifikasikannya (petunjuk log + probe), dan memilih port
+//! HTTPS untuk UI. Port HTTP hanya fallback terakhir.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

@@ -1,5 +1,28 @@
 # Changelog AgyHost
 
+## v0.2.2 — 22 Des 2026
+
+- **Fix black screen "unauthorized"** (tes LOQ v0.2.1): core membuka
+  dua port loopback — port HTTP extension/RPC (root-nya membalas
+  `unauthorized`, RPC butuh header `x-codeium-csrf-token`) dan port
+  HTTPS yang melayani UI. Host lama memakai port pertama yang
+  ter-parse dari log, yang ternyata port HTTP. Sekarang host
+  mengumpulkan **semua kandidat port** dari stdout/stderr core + LS
+  log selama jendela 3 detik sesudah kandidat pertama (atau sampai
+  port HTTPS ketemu), mengklasifikasi tiap kandidat dari petunjuk
+  teks log (https/http/extension di dekat port) **dan** probe skema
+  sungguhan, lalu memilih **port HTTPS** untuk UI
+  (`https://127.0.0.1:<port>/?csrf_token=...`). Port HTTP hanya
+  fallback terakhir bila tidak ada kandidat HTTPS, dengan peringatan
+  jelas di log host. Log host kini mencatat semua kandidat +
+  klasifikasi + port yang dipilih (tanpa csrf token) supaya tes
+  berikutnya bisa didiagnosis dari log saja.
+- Pengguna v0.2.1 menerima v0.2.2 lewat banner self-update seperti
+  biasa; tidak ada perubahan profil/token.
+- Belum terverifikasi di LOQ: UI core kebuka penuh sesudah fix ini,
+  plus semua catatan v0.2.1 (login profil baru, switch saat jalan,
+  auto-provision, self-update/tray/shim end-to-end, plugin, RAM).
+
 ## v0.2.1 — 22 Des 2026
 
 - **Self-update dari GitHub Releases**: cek list releases

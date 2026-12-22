@@ -48,6 +48,79 @@ impl UiScheme {
     }
 }
 
+/// Satu kandidat port loopback core dari output/log core.
+///
+/// Core membuka DUA port: port HTTP (extension/RPC, root-nya membalas
+/// "unauthorized" karena RPC butuh header x-codeium-csrf-token) dan port
+/// HTTPS yang melayani UI embedded. Tes LOQ v0.2.1 (22 Des 2026) kena
+/// black screen "unauthorized" karena host memakai port pertama yang
+/// ter-parse — ternyata port HTTP. Karena itu semua kandidat dikumpulkan
+/// dulu, diklasifikasi, dan port HTTPS yang dipilih untuk UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortCandidate {
+    pub port: u16,
+    /// Petunjuk skema dari teks baris log di sekitar port (bila ada).
+    pub hint: Option<UiScheme>,
+    /// Asal kandidat: "stdout" / "stderr" / "ls-log".
+    pub source: &'static str,
+}
+
+/// Kandidat + hasil probe skema sungguhan ke port-nya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifiedCandidate {
+    pub candidate: PortCandidate,
+    pub probed: Option<UiScheme>,
+}
+
+impl ClassifiedCandidate {
+    /// Tingkat prioritas untuk UI (kecil = lebih diutamakan):
+    /// HTTPS terbukti probe > HTTPS dari petunjuk log > HTTP terbukti
+    /// (fallback) > HTTP dari petunjuk > tidak diketahui.
+    fn tier(&self) -> u8 {
+        match (self.probed, self.candidate.hint) {
+            (Some(UiScheme::Https), _) => 0,
+            (None, Some(UiScheme::Https)) => 1,
+            (Some(UiScheme::Http), _) => 2,
+            (None, Some(UiScheme::Http)) => 3,
+            (None, None) => 4,
+        }
+    }
+
+    fn scheme(&self) -> UiScheme {
+        self.probed
+            .or(self.candidate.hint)
+            .unwrap_or(UiScheme::Https)
+    }
+
+    fn reason(&self) -> &'static str {
+        match self.tier() {
+            0 => "port HTTPS terbukti dari probe",
+            1 => "port HTTPS dari petunjuk log",
+            2 => "fallback port HTTP terbukti dari probe",
+            3 => "fallback port HTTP dari petunjuk log",
+            _ => "skema tidak diketahui, default HTTPS",
+        }
+    }
+}
+
+/// Urutkan kandidat untuk UI: HTTPS dulu, HTTP hanya fallback terakhir.
+/// Urutan asli dipertahankan di dalam tingkat yang sama.
+pub fn ranked_candidates(candidates: &[ClassifiedCandidate]) -> Vec<(u16, UiScheme, &'static str)> {
+    let mut indexed: Vec<(usize, &ClassifiedCandidate)> = candidates.iter().enumerate().collect();
+    indexed.sort_by_key(|(idx, c)| (c.tier(), *idx));
+    indexed
+        .into_iter()
+        .map(|(_, c)| (c.candidate.port, c.scheme(), c.reason()))
+        .collect()
+}
+
+/// Pilih kandidat UI terbaik: (port, skema, alasan).
+pub fn choose_ui_candidate(
+    candidates: &[ClassifiedCandidate],
+) -> Option<(u16, UiScheme, &'static str)> {
+    ranked_candidates(candidates).into_iter().next()
+}
+
 pub struct RunningCore {
     pub child: Child,
     pub port: u16,
@@ -209,37 +282,160 @@ pub fn new_csrf_token() -> String {
 /// Cari pola `127.0.0.1:<port>` / `localhost:<port>` di satu baris log.
 /// Port 0 dan port di luar rentang valid diabaikan.
 pub fn extract_loopback_port(line: &str) -> Option<u16> {
+    extract_port_candidates(line, "log")
+        .into_iter()
+        .next()
+        .map(|c| c.port)
+}
+
+fn valid_port(digits: &str) -> Option<u16> {
+    let port: u32 = digits.parse().ok()?;
+    if (1024..=65535).contains(&port) {
+        Some(port as u16)
+    } else {
+        None
+    }
+}
+
+/// Petunjuk skema dari kata kunci terdekat dengan posisi port di baris
+/// log (lowercase): https/tls/ssl -> HTTPS; http polos/extension -> HTTP
+/// (extension server core adalah RPC HTTP). Kata kunci yang paling dekat
+/// menang, supaya baris berisi dua port tidak tertukar petunjuknya.
+fn hint_near(lower: &str, pos: usize) -> Option<UiScheme> {
+    let mut best: Option<(usize, UiScheme)> = None;
+    let mut consider = |idx: usize, scheme: UiScheme| {
+        let dist = idx.abs_diff(pos);
+        if dist <= 96 && best.map(|(d, _)| dist < d).unwrap_or(true) {
+            best = Some((dist, scheme));
+        }
+    };
+    for (idx, _) in lower.match_indices("https") {
+        consider(idx, UiScheme::Https);
+    }
+    for (idx, _) in lower.match_indices("http") {
+        // "https" sudah ditangani di atas; jangan hitung sebagai http.
+        if !lower[idx..].starts_with("https") {
+            consider(idx, UiScheme::Http);
+        }
+    }
+    for kw in ["tls", "ssl"] {
+        for (idx, _) in lower.match_indices(kw) {
+            consider(idx, UiScheme::Https);
+        }
+    }
+    for (idx, _) in lower.match_indices("extension") {
+        consider(idx, UiScheme::Http);
+    }
+    best.map(|(_, scheme)| scheme)
+}
+
+/// Semua kandidat port dari satu baris output/log core, beserta petunjuk
+/// skemanya. Menangani bentuk URL loopback (`https://127.0.0.1:<port>`,
+/// `http://localhost:<port>`) dan bentuk prosa core
+/// ("listening on random port at <port> for HTTPS",
+/// "--extension_server_port <port>").
+pub fn extract_port_candidates(line: &str, source: &'static str) -> Vec<PortCandidate> {
+    let lower = line.to_ascii_lowercase();
+    let mut out: Vec<PortCandidate> = Vec::new();
+    let push = |out: &mut Vec<PortCandidate>, port: u16, hint: Option<UiScheme>| {
+        if let Some(existing) = out.iter_mut().find(|c| c.port == port) {
+            // Petunjuk HTTPS menang atas HTTP untuk port yang sama:
+            // URL https eksplisit lebih bisa dipercaya daripada kata
+            // "http" yang kebetulan dekat.
+            if hint == Some(UiScheme::Https) || existing.hint.is_none() {
+                existing.hint = hint;
+            }
+        } else {
+            out.push(PortCandidate { port, hint, source });
+        }
+    };
+
     for needle in ["127.0.0.1:", "localhost:"] {
         let mut search_from = 0;
-        while let Some(found) = line[search_from..].find(needle) {
-            let start = search_from + found + needle.len();
-            let digits: String = line[start..]
+        while let Some(found) = lower[search_from..].find(needle) {
+            let idx = search_from + found;
+            let start = idx + needle.len();
+            let digits: String = lower[start..]
                 .chars()
                 .take_while(|c| c.is_ascii_digit())
                 .collect();
-            if let Ok(port) = digits.parse::<u32>() {
-                if (1024..=65535).contains(&port) {
-                    return Some(port as u16);
-                }
+            if let Some(port) = valid_port(&digits) {
+                // Skema URL eksplisit tepat sebelum host adalah petunjuk
+                // terkuat; selain itu kata kunci terdekat.
+                let hint = if lower[..idx].ends_with("https://") {
+                    Some(UiScheme::Https)
+                } else if lower[..idx].ends_with("http://") {
+                    Some(UiScheme::Http)
+                } else {
+                    hint_near(&lower, idx)
+                };
+                push(&mut out, port, hint);
             }
             search_from = start;
         }
     }
-    None
+
+    // Bentuk prosa: "port at 45157 for HTTPS", "port: 1234",
+    // "extension_server_port 1234", "https_server_port=1234".
+    for (idx, _) in lower.match_indices("port") {
+        let rest = &lower[idx + 4..];
+        let trimmed = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\''));
+        let trimmed = trimmed.strip_prefix("at ").unwrap_or(trimmed);
+        let trimmed = trimmed.trim_start();
+        let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Some(port) = valid_port(&digits) {
+            // Nama flag majemuk adalah petunjuk pasti dan mengalahkan
+            // kata kunci terdekat (flag berikutnya bisa lebih dekat).
+            let before = &lower[..idx];
+            let hint = if before.ends_with("extension_server_") || before.ends_with("http_server_")
+            {
+                Some(UiScheme::Http)
+            } else if before.ends_with("https_server_") {
+                Some(UiScheme::Https)
+            } else {
+                hint_near(&lower, idx)
+            };
+            push(&mut out, port, hint);
+        }
+    }
+
+    out
+}
+
+/// Gabungkan kandidat baru ke daftar; true bila port-nya baru atau
+/// petunjuknya berubah (perlu probe/klasifikasi ulang).
+fn merge_candidate(list: &mut Vec<ClassifiedCandidate>, new: PortCandidate) -> bool {
+    if let Some(existing) = list.iter_mut().find(|c| c.candidate.port == new.port) {
+        let upgraded = matches!(
+            (existing.candidate.hint, new.hint),
+            (None, Some(_)) | (Some(UiScheme::Http), Some(UiScheme::Https))
+        );
+        if upgraded {
+            existing.candidate.hint = new.hint;
+            return true;
+        }
+        return false;
+    }
+    list.push(ClassifiedCandidate {
+        candidate: new,
+        probed: None,
+    });
+    true
 }
 
 fn spawn_output_reader<R: Read + Send + 'static>(
     stream: R,
     label: &'static str,
-    port_tx: std::sync::mpsc::Sender<u16>,
+    port_tx: std::sync::mpsc::Sender<PortCandidate>,
 ) {
     std::thread::spawn(move || {
         let reader = BufReader::new(stream);
         for line in reader.lines() {
             match line {
                 Ok(line) => {
-                    if let Some(port) = extract_loopback_port(&line) {
-                        let _ = port_tx.send(port);
+                    for candidate in extract_port_candidates(&line, label) {
+                        let _ = port_tx.send(candidate);
                     }
                     crate::log::line(&format!("[core {label}] {line}"));
                 }
@@ -249,18 +445,36 @@ fn spawn_output_reader<R: Read + Send + 'static>(
     });
 }
 
-/// Baca tambahan isi LS log sejak snapshot (hindari port basi run lama).
-fn scan_ls_log_tail(path: &Path, snapshot_len: u64) -> Option<u16> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len <= snapshot_len {
-        return None;
+/// Baca tambahan isi LS log sejak snapshot (hindari port basi run lama)
+/// dan kembalikan SEMUA kandidat port di dalamnya, urut kemunculan.
+fn scan_ls_log_tail(path: &Path, snapshot_len: u64) -> Vec<PortCandidate> {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    if meta.len() <= snapshot_len {
+        return Vec::new();
     }
-    file.seek(SeekFrom::Start(snapshot_len)).ok()?;
+    if file.seek(SeekFrom::Start(snapshot_len)).is_err() {
+        return Vec::new();
+    }
     let mut tail = String::new();
-    file.take(4 * 1024 * 1024).read_to_string(&mut tail).ok()?;
-    // Ambil kemunculan terakhir: yang paling baru ditulis core.
-    tail.lines().rev().find_map(extract_loopback_port)
+    if file
+        .take(4 * 1024 * 1024)
+        .read_to_string(&mut tail)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let mut out: Vec<ClassifiedCandidate> = Vec::new();
+    for line in tail.lines() {
+        for candidate in extract_port_candidates(line, "ls-log") {
+            merge_candidate(&mut out, candidate);
+        }
+    }
+    out.into_iter().map(|c| c.candidate).collect()
 }
 
 /// Klasifikasi respons probe HTTP polos ke port core.
@@ -320,29 +534,33 @@ fn probe_once(port: u16) -> Option<(UiScheme, String)> {
     classify_probe_response(&buf).map(|scheme| (scheme, probe_snippet(&buf)))
 }
 
+/// Probe skema satu kandidat port dengan retry terbatas. None = belum
+/// konklusif (port belum siap / respons kosong), bukan bukti HTTP.
+pub fn probe_candidate(port: u16, attempts: u32) -> Option<UiScheme> {
+    for attempt in 1..=attempts {
+        if let Some((scheme, snippet)) = probe_once(port) {
+            host_log!(
+                "probe kandidat port {port}: {} ({snippet}) [percobaan {attempt}]",
+                scheme.as_str()
+            );
+            return Some(scheme);
+        }
+        if attempt < attempts {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    host_log!("probe kandidat port {port}: belum konklusif setelah {attempts} percobaan");
+    None
+}
+
 /// Probe skema UI core dengan retry (core bisa saja belum siap menerima
 /// koneksi saat port pertama ter-parse). Bila semua percobaan tidak
 /// konklusif, default HTTPS seperti asumsi lama dan catat di log.
 pub fn probe_ui_scheme(port: u16) -> UiScheme {
-    const ATTEMPTS: u32 = 8;
-    for attempt in 1..=ATTEMPTS {
-        if let Some((scheme, snippet)) = probe_once(port) {
-            host_log!(
-                "probe skema port {port}: {} ({snippet}) [percobaan {attempt}]",
-                scheme.as_str()
-            );
-            return scheme;
-        }
-        host_log!("probe skema port {port}: belum konklusif [percobaan {attempt}/{ATTEMPTS}]");
-        if attempt < ATTEMPTS {
-            std::thread::sleep(Duration::from_millis(300));
-        }
-    }
-    host_log!(
-        "probe skema port {port}: tidak konklusif setelah {ATTEMPTS} percobaan; \
-         default https (perilaku lama)"
-    );
-    UiScheme::Https
+    probe_candidate(port, 8).unwrap_or_else(|| {
+        host_log!("probe skema port {port}: tidak konklusif; default https (perilaku lama)");
+        UiScheme::Https
+    })
 }
 
 /// Spawn core dengan flag yang sama seperti host Electron resmi, lalu
@@ -417,7 +635,7 @@ pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<Running
         );
     }
 
-    let (port_tx, port_rx) = channel::<u16>();
+    let (port_tx, port_rx) = channel::<PortCandidate>();
     if let Some(stdout) = child.stdout.take() {
         spawn_output_reader(stdout, "stdout", port_tx.clone());
     }
@@ -426,15 +644,14 @@ pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<Running
     }
     drop(port_tx);
 
-    match wait_for_port(
+    match wait_for_ui_port(
         &mut child,
         &port_rx,
         ls_log.as_deref(),
         ls_snapshot,
         port_timeout,
     ) {
-        Ok(port) => {
-            let scheme = probe_ui_scheme(port);
+        Ok((port, scheme)) => {
             host_log!(
                 "core siap di {}://127.0.0.1:{port}/ (pid {})",
                 scheme.as_str(),
@@ -455,14 +672,58 @@ pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<Running
     }
 }
 
-fn wait_for_port(
+fn log_candidates(candidates: &[ClassifiedCandidate], chosen: Option<u16>) {
+    for c in candidates {
+        host_log!(
+            "kandidat port {} (sumber {}, petunjuk {}, probe {}){}",
+            c.candidate.port,
+            c.candidate.source,
+            c.candidate.hint.map(|h| h.as_str()).unwrap_or("-"),
+            c.probed.map(|h| h.as_str()).unwrap_or("-"),
+            if chosen == Some(c.candidate.port) {
+                " <- DIPILIH untuk UI"
+            } else {
+                ""
+            }
+        );
+    }
+}
+
+fn tcp_ready_once(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
+}
+
+/// Tunggu kandidat port core, kumpulkan semuanya selama jendela singkat
+/// sesudah kandidat pertama (core membuka port HTTP RPC dan port HTTPS
+/// UI; urutan log tidak bisa dipercaya), lalu pilih port HTTPS untuk UI.
+/// Port HTTP hanya fallback terakhir. Mengembalikan (port, skema).
+fn wait_for_ui_port(
     child: &mut Child,
-    port_rx: &Receiver<u16>,
+    port_rx: &Receiver<PortCandidate>,
     ls_log: Option<&Path>,
     ls_snapshot: u64,
     timeout: Duration,
-) -> Result<u16, String> {
+) -> Result<(u16, UiScheme), String> {
+    /// Jendela pengumpulan sesudah kandidat pertama: cukup untuk port
+    /// kedua core muncul di log, tidak lama terasa di splash.
+    const COLLECT_WINDOW: Duration = Duration::from_secs(3);
+
     let deadline = Instant::now() + timeout;
+    let mut candidates: Vec<ClassifiedCandidate> = Vec::new();
+    let mut collect_deadline: Option<Instant> = None;
+    let mut last_ls_scan = Instant::now() - Duration::from_secs(1);
+
+    // Klasifikasi kandidat yang baru/berubah; kembalikan pilihan HTTPS
+    // yang sudah bisa dihubungi bila ada (boleh langsung dipakai).
+    fn classify_new(candidates: &mut [ClassifiedCandidate]) {
+        for c in candidates.iter_mut() {
+            if c.probed.is_none() {
+                c.probed = probe_candidate(c.candidate.port, 2);
+            }
+        }
+    }
+
     loop {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!(
@@ -472,37 +733,115 @@ fn wait_for_port(
             ));
         }
 
-        match port_rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(port) => {
-                if wait_tcp_ready(port, Duration::from_secs(10)) {
-                    return Ok(port);
-                }
-                host_log!("port {port} terdeteksi tapi belum bisa dihubungi; lanjut menunggu...");
+        let mut changed = false;
+        match port_rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(candidate) => {
+                host_log!(
+                    "kandidat port {} dari {} (petunjuk {})",
+                    candidate.port,
+                    candidate.source,
+                    candidate.hint.map(|h| h.as_str()).unwrap_or("-")
+                );
+                changed = merge_candidate(&mut candidates, candidate);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {}
         }
+        // Kuras kandidat lain yang sudah antre tanpa menunggu.
+        while let Ok(candidate) = port_rx.try_recv() {
+            host_log!(
+                "kandidat port {} dari {} (petunjuk {})",
+                candidate.port,
+                candidate.source,
+                candidate.hint.map(|h| h.as_str()).unwrap_or("-")
+            );
+            changed |= merge_candidate(&mut candidates, candidate);
+        }
 
-        if let Some(path) = ls_log {
-            if let Some(port) = scan_ls_log_tail(path, ls_snapshot) {
-                host_log!("port {port} ditemukan dari LS log {}", path.display());
-                if wait_tcp_ready(port, Duration::from_secs(10)) {
-                    return Ok(port);
+        if last_ls_scan.elapsed() >= Duration::from_millis(500) {
+            last_ls_scan = Instant::now();
+            if let Some(path) = ls_log {
+                for candidate in scan_ls_log_tail(path, ls_snapshot) {
+                    if merge_candidate(&mut candidates, candidate.clone()) {
+                        host_log!(
+                            "kandidat port {} dari LS log {} (petunjuk {})",
+                            candidate.port,
+                            path.display(),
+                            candidate.hint.map(|h| h.as_str()).unwrap_or("-")
+                        );
+                        changed = true;
+                    }
                 }
             }
         }
 
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "Port UI core tidak muncul dalam {} detik.\n\n\
-                 Core mungkin gagal start atau format log-nya berubah di versi ini.\n\
-                 Cek log host (folder data AgyHost) dan \
-                 %APPDATA%\\Antigravity\\logs\\language_server.log.\n\
-                 Naikkan batas waktu dengan --port-timeout <detik> bila laptop sedang lambat.",
-                timeout.as_secs()
-            ));
+        if !candidates.is_empty() && collect_deadline.is_none() {
+            collect_deadline = Some(Instant::now() + COLLECT_WINDOW);
+            host_log!(
+                "kandidat pertama ketemu; mengumpulkan kandidat port lain selama {} detik                  (UI ada di port HTTPS, port HTTP RPC membalas unauthorized)",
+                COLLECT_WINDOW.as_secs()
+            );
+        }
+
+        if changed {
+            classify_new(&mut candidates);
+            // Port HTTPS ketemu dan bisa dihubungi: langsung pakai,
+            // tidak perlu menunggu jendela pengumpulan habis.
+            if let Some((port, scheme, reason)) = choose_ui_candidate(&candidates) {
+                if scheme == UiScheme::Https && tcp_ready_once(port) {
+                    log_candidates(&candidates, Some(port));
+                    host_log!("memilih port UI {port} ({reason})");
+                    return Ok((port, scheme));
+                }
+            }
+        }
+
+        let collect_done = collect_deadline
+            .map(|d| Instant::now() >= d)
+            .unwrap_or(false);
+        if collect_done || Instant::now() >= deadline {
+            if candidates.is_empty() {
+                break;
+            }
+            // Klasifikasi final dengan retry lebih sabar, lalu coba
+            // kandidat urut prioritas (HTTPS dulu, HTTP fallback).
+            for c in candidates.iter_mut() {
+                if c.probed.is_none() {
+                    c.probed = probe_candidate(c.candidate.port, 4);
+                }
+            }
+            for (port, scheme, reason) in ranked_candidates(&candidates) {
+                if scheme == UiScheme::Http {
+                    host_log!(
+                        "PERINGATAN: tidak ada kandidat port HTTPS; fallback ke port HTTP {port}.                          Bila UI menampilkan unauthorized, core versi ini mungkin hanya                          melayani UI di port HTTPS yang tidak terdeteksi — kirim log host."
+                    );
+                }
+                if wait_tcp_ready(port, Duration::from_secs(10)) {
+                    log_candidates(&candidates, Some(port));
+                    host_log!("memilih port UI {port} ({reason})");
+                    return Ok((port, scheme));
+                }
+                host_log!("kandidat port {port} belum bisa dihubungi; coba kandidat berikutnya");
+            }
+            log_candidates(&candidates, None);
+            return Err(
+                "Port core terdeteksi tapi tidak ada yang bisa dihubungi.\n\n\
+                 Cek log host (folder data AgyHost) untuk daftar kandidat port-nya,\
+                 lalu coba lagi. Bila berulang, buka Antigravity resmi sekali untuk\
+                 memastikan instalasinya sehat."
+                    .to_string(),
+            );
         }
     }
+
+    Err(format!(
+        "Port UI core tidak muncul dalam {} detik.\n\n\
+         Core mungkin gagal start atau format log-nya berubah di versi ini.\n\
+         Cek log host (folder data AgyHost) dan \
+         %APPDATA%\\Antigravity\\logs\\language_server.log.\n\
+         Naikkan batas waktu dengan --port-timeout <detik> bila laptop sedang lambat.",
+        timeout.as_secs()
+    ))
 }
 
 fn wait_tcp_ready(port: u16, timeout: Duration) -> bool {
@@ -577,6 +916,101 @@ mod tests {
             }
         });
         assert_eq!(probe_ui_scheme(port), UiScheme::Http);
+    }
+
+    fn classified(
+        port: u16,
+        hint: Option<UiScheme>,
+        probed: Option<UiScheme>,
+    ) -> ClassifiedCandidate {
+        ClassifiedCandidate {
+            candidate: PortCandidate {
+                port,
+                hint,
+                source: "test",
+            },
+            probed,
+        }
+    }
+
+    #[test]
+    fn extract_two_ports_http_first_then_https() {
+        // Urutan log yang bikin black screen "unauthorized" di v0.2.1:
+        // port HTTP RPC muncul duluan, port HTTPS UI belakangan.
+        let mut list: Vec<ClassifiedCandidate> = Vec::new();
+        for line in [
+            "Language server listening on random port at 51234 for HTTP",
+            "Language server listening on random port at 51235 for HTTPS",
+        ] {
+            for c in extract_port_candidates(line, "stdout") {
+                merge_candidate(&mut list, c);
+            }
+        }
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].candidate.hint, Some(UiScheme::Http));
+        assert_eq!(list[1].candidate.hint, Some(UiScheme::Https));
+        // Probe mengkonfirmasi: HTTP membalas HTTP/, HTTPS TLS alert.
+        list[0].probed = Some(UiScheme::Http);
+        list[1].probed = Some(UiScheme::Https);
+        let (port, scheme, _) = choose_ui_candidate(&list).unwrap();
+        assert_eq!((port, scheme), (51235, UiScheme::Https));
+    }
+
+    #[test]
+    fn extract_two_ports_https_first_then_http() {
+        let mut list: Vec<ClassifiedCandidate> = Vec::new();
+        for line in [
+            "UI ready at https://127.0.0.1:45157/?csrf_token=redacted",
+            "extension server listening on http://127.0.0.1:45158/",
+        ] {
+            for c in extract_port_candidates(line, "stderr") {
+                merge_candidate(&mut list, c);
+            }
+        }
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].candidate.hint, Some(UiScheme::Https));
+        assert_eq!(list[1].candidate.hint, Some(UiScheme::Http));
+        // Tanpa probe pun petunjuk log cukup memilih HTTPS.
+        let (port, scheme, _) = choose_ui_candidate(&list).unwrap();
+        assert_eq!((port, scheme), (45157, UiScheme::Https));
+    }
+
+    #[test]
+    fn choose_falls_back_to_http_only_when_no_https() {
+        let list = vec![
+            classified(40001, Some(UiScheme::Http), Some(UiScheme::Http)),
+            classified(40002, None, Some(UiScheme::Http)),
+        ];
+        let (port, scheme, reason) = choose_ui_candidate(&list).unwrap();
+        assert_eq!((port, scheme), (40001, UiScheme::Http));
+        assert!(reason.contains("fallback"));
+        // Ranking: HTTP terbukti tetap di atas petunjuk HTTP saja.
+        let ranked = ranked_candidates(&list);
+        assert_eq!(ranked[0].0, 40001);
+    }
+
+    #[test]
+    fn probe_result_beats_wrong_hint() {
+        // Petunjuk log bisa meleset; probe sungguhan yang menang.
+        let list = vec![
+            classified(40001, Some(UiScheme::Https), Some(UiScheme::Http)),
+            classified(40002, Some(UiScheme::Http), Some(UiScheme::Https)),
+        ];
+        let (port, scheme, _) = choose_ui_candidate(&list).unwrap();
+        assert_eq!((port, scheme), (40002, UiScheme::Https));
+    }
+
+    #[test]
+    fn extract_extension_and_https_server_port_flags() {
+        let cands = extract_port_candidates(
+            "starting --extension_server_port 41001 --https_server_port 41002",
+            "stdout",
+        );
+        assert_eq!(cands.len(), 2);
+        assert_eq!(cands[0].hint, Some(UiScheme::Http));
+        assert_eq!(cands[1].hint, Some(UiScheme::Https));
+        // Port 0 (minta acak) bukan kandidat.
+        assert!(extract_port_candidates("--https_server_port 0", "stdout").is_empty());
     }
 
     #[test]
