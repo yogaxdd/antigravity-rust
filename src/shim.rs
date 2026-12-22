@@ -1334,6 +1334,88 @@ pub fn build_shim(config: &ShimConfig) -> String {
   // walau file token core tidak ketemu host. Email dikirim ke host
   // lokal buat kartu akun, TIDAK ditulis ke devlog/log.
   var __agyAuthState = "";
+  // Overlay callback di layar login core (v0.4.5): sesudah logout/
+  // login ulang user masuk halaman login core, account manager
+  // tidak terjangkau, jadi kolom callback harus ada DI SINI.
+  // Panel kecil pojok kiri bawah, tidak menutupi tombol login di
+  // tengah. URL callback tidak disimpan/dilog; input dikosongkan
+  // sesudah kirim, host memvalidasi + meredaksi query-nya.
+  function __agyLoginCallbackOverlay(show) {{
+    try {{
+      var panel = document.getElementById("agyhost-login-callback");
+      if (!show) {{
+        if (panel) {{ panel.style.display = "none"; }}
+        return;
+      }}
+      if (!document.body) {{ return; }}
+      if (!panel) {{
+        panel = document.createElement("div");
+        panel.id = "agyhost-login-callback";
+        panel.style.cssText = "position:fixed;left:10px;bottom:10px;" +
+          "z-index:2147483646;width:min(430px,calc(100vw - 20px));" +
+          "box-sizing:border-box;background:rgba(24,10,10,.94);" +
+          "color:#ffe9d6;border:1px solid rgba(255,150,80,.45);" +
+          "border-radius:10px;padding:10px 12px;pointer-events:auto;" +
+          "box-shadow:0 8px 32px rgba(0,0,0,.55);" +
+          "font:12px/1.45 system-ui,sans-serif";
+        var title = document.createElement("div");
+        title.textContent = "Rustivity — login macet di Chrome?";
+        title.style.cssText = "font-weight:700;margin-bottom:4px";
+        var hint = document.createElement("div");
+        hint.textContent = "Salin URL http://localhost:<port>/auth/callback?..." +
+          " dari address bar Chrome, tempel di sini.";
+        hint.style.cssText = "opacity:.85;margin-bottom:8px";
+        var row = document.createElement("div");
+        row.style.cssText = "display:flex;gap:6px;flex-wrap:wrap";
+        var input = document.createElement("input");
+        input.id = "agyhost-login-callback-url";
+        input.type = "text";
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        input.placeholder = "Tempel URL callback localhost";
+        input.style.cssText = "flex:1 1 190px;min-width:0;box-sizing:border-box;" +
+          "background:#1c1c1e;color:#fff;border:1px solid #555;" +
+          "border-radius:6px;padding:6px 8px;font:12px monospace";
+        var send = document.createElement("button");
+        send.textContent = "Kirim callback";
+        send.style.cssText = "background:#e85d04;color:#fff;border:0;" +
+          "border-radius:6px;padding:6px 10px;font:600 12px system-ui;" +
+          "cursor:pointer";
+        var accounts = document.createElement("button");
+        accounts.textContent = "Account manager";
+        accounts.style.cssText = "background:transparent;color:#ffb37a;" +
+          "border:1px solid rgba(255,150,80,.55);border-radius:6px;" +
+          "padding:6px 10px;font:600 12px system-ui;cursor:pointer";
+        function submit() {{
+          var url = String(input.value || "").trim();
+          if (!url) {{ input.focus(); return; }}
+          input.value = "";
+          devlog("auth", "callback ditempel di overlay layar login; diteruskan ke host");
+          ipc("auth:callback:" + encodeURIComponent(url));
+        }}
+        send.addEventListener("click", submit);
+        input.addEventListener("keydown", function (event) {{
+          event.stopPropagation();
+          if (event.key === "Enter") {{
+            event.preventDefault();
+            submit();
+          }}
+        }});
+        accounts.addEventListener("click", function () {{
+          ipc("switchAccount:");
+        }});
+        row.appendChild(input);
+        row.appendChild(send);
+        row.appendChild(accounts);
+        panel.appendChild(title);
+        panel.appendChild(hint);
+        panel.appendChild(row);
+        document.body.appendChild(panel);
+      }}
+      panel.style.display = "block";
+    }} catch (e) {{ devlog("auth", "overlay callback gagal: " + e); }}
+  }}
+  window.__agyLoginCallbackOverlay = __agyLoginCallbackOverlay;
   function __agyDetectAuth() {{
     try {{
       var signedIn = false, loginScreen = false, email = "";
@@ -1357,6 +1439,10 @@ pub fn build_shim(config: &ShimConfig) -> String {
         }}
       }}
       var state = signedIn ? "signed-in" : (loginScreen ? "login-screen" : "clear");
+      // Overlay callback mengikuti layar login tiap scan, bukan
+      // hanya saat state berubah: React bisa membuang panelnya,
+      // dan sesudah logout state bisa sudah login-screen.
+      __agyLoginCallbackOverlay(state === "login-screen");
       var key = state + ":" + email;
       if (key !== __agyAuthState) {{
         __agyAuthState = key;
@@ -1809,6 +1895,14 @@ mod tests {
         assert!(shim.contains("__agyDetectAuth"));
         assert!(shim.contains("auth:signed-in:"));
         assert!(shim.contains("auth:login-screen"));
+        // Overlay callback layar login (v0.4.5).
+        assert!(shim.contains("agyhost-login-callback"));
+        assert!(shim.contains("Tempel URL callback localhost"));
+        assert!(shim.contains("Kirim callback"));
+        assert!(shim.contains("Account manager"));
+        assert!(shim.contains("__agyLoginCallbackOverlay(state === \"login-screen\")"));
+        assert!(shim.contains("auth:callback:"));
+        assert!(shim.contains("input.value = \"\";"));
         assert!(shim.contains("auth:clear"));
         assert!(shim.contains("New Conversation"));
         assert!(shim.contains("Ask anything"));

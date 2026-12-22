@@ -168,8 +168,10 @@ Kalau Chrome menampilkan `ERR_CONNECTION_REFUSED` di halaman
 callback tapi AgyHost sudah sampai onboarding, klik **Continue** di
 AgyHost — loginnya sudah diterima core. Bila masih di layar login,
 salin URL `http://localhost:<port>/auth/callback?...` dari address
-bar Chrome, buka account manager (Ctrl+Shift+A), tempel di kolom
-**Tempel URL callback localhost**, lalu **Kirim callback** — host
+bar Chrome, tempel di panel Rustivity pojok kiri bawah layar
+login (atau kolom **Tempel URL callback localhost** di account
+manager / menu tray **Masukkan URL callback…**), lalu
+**Kirim callback** — host
 memvalidasi ketat host localhost/127.0.0.1 + path /auth/callback,
 meneruskan GET ke listener core lokal, dan tidak menyimpan atau
 mencatat URL/query-nya ke log. Jangan pindah akun di

@@ -2792,6 +2792,23 @@ fn main() {
                         },
                     );
                 }
+                tray::TrayAction::InputCallback => {
+                    // Jalur cadangan dari tray: dialog input Windows,
+                    // lalu jalur validasi/redaksi yang sama persis
+                    // dengan kolom callback account manager/overlay.
+                    // URL tidak di-log dan tidak disimpan.
+                    host_log!("input URL callback diminta dari tray");
+                    let callback_proxy = proxy.clone();
+                    std::thread::spawn(move || {
+                        if let Some(url) = win::input_box(
+                            "Rustivity \u{2014} URL callback",
+                            "Tempel URL callback dari Chrome:\nhttp://localhost:<port>/auth/callback?...",
+                        ) {
+                            let _ = callback_proxy
+                                .send_event(UserEvent::AuthCallback(url));
+                        }
+                    });
+                }
                 tray::TrayAction::Quit => {
                     host_log!("keluar dari tray; mematikan core bersih");
                     state.stop_core(&allowed);

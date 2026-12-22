@@ -257,6 +257,49 @@ pub fn confirm_box(_title: &str, _message: &str) -> bool {
     true
 }
 
+/// Dialog input teks Windows (jalur cadangan callback localhost
+/// dari tray). None = user batal/kosong. Nilai input TIDAK pernah
+/// di-log pemanggil; URL callback membawa state/code.
+#[cfg(windows)]
+pub fn input_box(title: &str, prompt: &str) -> Option<String> {
+    let title = title.replace('\'', "''");
+    let prompt = prompt.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName Microsoft.VisualBasic; \
+         [Microsoft.VisualBasic.Interaction]::InputBox('{prompt}', '{title}', '')"
+    );
+    let output = hidden_command("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .trim()
+        .to_string();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn input_box(_title: &str, _prompt: &str) -> Option<String> {
+    None
+}
+
 /// Tempel ke konsol parent (terminal yang menjalankan exe) supaya
 /// output CLI seperti --list-profiles/--help terlihat meski binary GUI.
 /// Gagal (dijalankan dari Explorer) = diam saja.

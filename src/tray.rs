@@ -33,6 +33,9 @@ pub enum TrayAction {
     ShowRam,
     ToggleLowRam,
     ToggleDiscordRpc,
+    /// Dialog input URL callback localhost (jalur cadangan saat
+    /// layar login core tidak terjangkau account manager).
+    InputCallback,
     Quit,
 }
 
@@ -228,6 +231,7 @@ mod imp {
     const ID_SHOW_RAM: usize = 1011;
     const ID_TOGGLE_LOW_RAM: usize = 1012;
     const ID_TOGGLE_DISCORD: usize = 1013;
+    const ID_INPUT_CALLBACK: usize = 1014;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -301,6 +305,12 @@ mod imp {
         } else {
             append(menu, ID_SWITCH, "Ganti akun", false);
         }
+        append(
+            menu,
+            ID_INPUT_CALLBACK,
+            "Masukkan URL callback\u{2026}",
+            false,
+        );
         append(menu, ID_PROFILE_DATA, "Buka folder data profil", false);
         append(menu, ID_CHECK_UPDATE, "Cek update", false);
         append(menu, ID_INSTALL_CLI, "Pasang perintah antigravity", false);
@@ -376,6 +386,7 @@ mod imp {
                     ID_SHOW_RAM => Some(TrayAction::ShowRam),
                     ID_TOGGLE_LOW_RAM => Some(TrayAction::ToggleLowRam),
                     ID_TOGGLE_DISCORD => Some(TrayAction::ToggleDiscordRpc),
+                    ID_INPUT_CALLBACK => Some(TrayAction::InputCallback),
                     ID_QUIT => Some(TrayAction::Quit),
                     _ => account_slug_for_id(&accounts(), id).map(TrayAction::SwitchTo),
                 };

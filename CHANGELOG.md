@@ -1,5 +1,21 @@
 # Changelog AgyHost
 
+## v0.4.5 — 22 Des 2026
+
+- **Overlay callback di layar login core**: sesudah logout/login
+  ulang user masuk halaman login core dan account manager tidak
+  terjangkau, jadi shim menampilkan panel kecil Rustivity pojok
+  kiri bawah berisi input "Tempel URL callback localhost", tombol
+  Kirim callback, dan tombol Account manager, tanpa menutupi
+  tombol login. Ctrl+Shift+A dan tray Ganti akun/Kelola akun
+  tetap bisa membuka account manager dari layar login.
+- **Tray "Masukkan URL callback…"**: dialog input Windows sebagai
+  jalur cadangan. Validasi/redaksi sama seperti kolom callback
+  account manager: hanya http://localhost:<port>/auth/callback?...
+  atau 127.0.0.1, query/state/code tidak di-log dan URL tidak
+  disimpan, input overlay dikosongkan sesudah kirim, hasil
+  sukses/gagal jelas.
+
 ## v0.4.4 — 22 Des 2026
 
 - **Account manager responsif + kartu kompak**: kartu akun
