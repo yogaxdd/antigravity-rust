@@ -276,6 +276,221 @@ pub fn clear_active_tokens_report(real_home: &Path) -> Result<ClearReport, Strin
     Ok(report)
 }
 
+/// Laporan pembersihan sesi dalam (v0.4.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeepClearReport {
+    pub removed: Vec<String>,
+    pub backed_up: Vec<String>,
+    pub purged_storage_keys: Vec<String>,
+    pub credential_targets: Vec<String>,
+}
+
+fn sessionish_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    (lower.contains("jetski")
+        || lower.contains("oauth")
+        || lower.contains("token")
+        || lower.contains("auth")
+        || lower.contains("credential")
+        || lower.contains("session")
+        || lower.contains("account")
+        || lower.contains("login"))
+        && !lower.ends_with(".log")
+}
+
+/// Path yang DILARANG disentuh pembersihan sesi: chat/project/
+/// workspace/settings/brain user. Guard eksplisit v0.4.6.
+pub fn is_protected_session_path(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    parts.iter().any(|part| {
+        matches!(
+            part.as_str(),
+            "brain"
+                | "projects"
+                | "project"
+                | "conversations"
+                | "conversation"
+                | "workspace"
+                | "workspaces"
+                | "settings"
+                | "chats"
+                | "chat"
+        )
+    }) || parts
+        .last()
+        .map(|n| n == "settings.json" || n == "config.json" || n == "keybindings.json")
+        .unwrap_or(false)
+}
+
+fn scan_session_dir(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            let n = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if matches!(
+                n.as_str(),
+                "brain"
+                    | "projects"
+                    | "project"
+                    | "conversations"
+                    | "conversation"
+                    | "workspace"
+                    | "workspaces"
+                    | "settings"
+                    | "chats"
+                    | "chat"
+                    | "node_modules"
+                    | "cache"
+                    | "logs"
+                    | "extensions"
+            ) {
+                continue;
+            }
+            scan_session_dir(&path, depth - 1, out);
+        } else if meta.is_file() && meta.len() > 0 && meta.len() <= 50_000_000 {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if sessionish_name(&name) && !is_protected_session_path(&path) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// File sesi core di luar kandidat token biasa: state DB/auth di
+/// ~/.gemini/antigravity + config + AppData Antigravity. REA:
+/// app_storage.json Electron di userData, data core di
+/// ~/.gemini/<app_data_dir>; tidak ada keytar/safeStorage/Credential
+/// Manager di host resmi, tapi target kredensial tetap dibersihkan
+/// defensif di Windows.
+pub fn session_files(real_home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for dir in [
+        real_home.join(".gemini"),
+        real_home
+            .join("AppData")
+            .join("Roaming")
+            .join("Antigravity"),
+        real_home.join("AppData").join("Local").join("Antigravity"),
+    ] {
+        scan_session_dir(&dir, 5, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[cfg(windows)]
+fn clear_credential_manager() -> Vec<String> {
+    let mut removed = Vec::new();
+    let Ok(output) = crate::win::hidden_command("cmdkey.exe")
+        .arg("/list")
+        .output()
+    else {
+        return removed;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let Some(target) = line.split(':').nth(1).map(|v| v.trim()) else {
+            continue;
+        };
+        let lower = target.to_ascii_lowercase();
+        if !(lower.contains("antigravity") || lower.contains("jetski") || lower.contains("gemini"))
+        {
+            continue;
+        }
+        if crate::win::hidden_command("cmdkey.exe")
+            .arg(format!("/delete:{target}"))
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            removed.push(target.to_string());
+        }
+    }
+    removed
+}
+#[cfg(not(windows))]
+fn clear_credential_manager() -> Vec<String> {
+    Vec::new()
+}
+
+/// Pembersihan sesi dalam: token kandidat dihapus, file sesi/state
+/// lain dipindah ke backup (bisa dipulihkan manual), kunci auth di
+/// nativeStorage host + app_storage.json Electron dihapus, target
+/// Credential Manager antigravity/jetski/gemini dihapus. Vault akun
+/// lama di data_dir/tokens tidak disentuh.
+pub fn deep_clear_session(real_home: &Path, data_dir: &Path) -> Result<DeepClearReport, String> {
+    let mut report = DeepClearReport::default();
+    let backup_dir = data_dir
+        .join("session-backup")
+        .join(profile::now_epoch().to_string());
+    // Backup SEMUA file yang disentuh, termasuk token kandidat.
+    for cand in discover_token_candidates(real_home) {
+        if is_protected_session_path(&cand.path) {
+            continue;
+        }
+        let _ = std::fs::create_dir_all(&backup_dir);
+        let name = cand
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let _ = std::fs::copy(&cand.path, backup_dir.join(format!("token-{name}")));
+    }
+    let clear = clear_active_tokens_report(real_home)?;
+    report.removed.extend(clear.removed);
+    for path in session_files(real_home) {
+        if is_protected_session_path(&path) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        std::fs::create_dir_all(&backup_dir)
+            .map_err(|e| format!("Gagal membuat backup sesi: {e}"))?;
+        let dest = backup_dir.join(format!("{}-{}", report.backed_up.len(), name));
+        if std::fs::rename(&path, &dest).is_ok()
+            || std::fs::copy(&path, &dest)
+                .map(|_| std::fs::remove_file(&path))
+                .map(|r| r.is_ok())
+                .unwrap_or(false)
+        {
+            report.backed_up.push(name);
+        }
+    }
+    let mut storage_files = vec![real_home
+        .join("AppData")
+        .join("Roaming")
+        .join("Antigravity")
+        .join("app_storage.json")];
+    if let Some(p) = crate::storage::storage_path(data_dir, profile::DEFAULT_SLUG) {
+        storage_files.push(p);
+    }
+    if let Some(p) = crate::storage::sync_storage_path(data_dir, profile::DEFAULT_SLUG) {
+        storage_files.push(p);
+    }
+    for file in storage_files {
+        if let Ok(keys) = crate::storage::purge_auth_keys(&file) {
+            report.purged_storage_keys.extend(keys);
+        }
+    }
+    report.credential_targets = clear_credential_manager();
+    Ok(report)
+}
+
 pub fn clear_active_tokens(real_home: &Path) -> Result<(), String> {
     clear_active_tokens_report(real_home).map(|_| ())
 }
@@ -655,6 +870,75 @@ mod tests {
             parse_import_dpapi_json(r#"[{"email":"lama@example.com","dpapi_b64":"AQID"}]"#);
         assert_eq!(legacy.len(), 1);
         assert_eq!(legacy[0].1, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn deep_clear_moves_session_and_keeps_vault() {
+        let base = temp_base("deep-clear");
+        let home = base.join("home");
+        let data = base.join("data");
+        let token = home.join(".gemini").join("jetski-standalone-oauth-token");
+        let state = home
+            .join(".gemini")
+            .join("antigravity")
+            .join("auth-state.db");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&token, b"token").unwrap();
+        std::fs::write(&state, b"state").unwrap();
+        let vault = vault_path(&data, "default").unwrap();
+        assert!(snapshot_token_file(&token, &vault, stub_encrypt).unwrap());
+        let app_storage = home
+            .join("AppData")
+            .join("Roaming")
+            .join("Antigravity")
+            .join("app_storage.json");
+        std::fs::create_dir_all(app_storage.parent().unwrap()).unwrap();
+        std::fs::write(&app_storage, r#"{"auth.user":"x","projects":"keep"}"#).unwrap();
+        let report = deep_clear_session(&home, &data).unwrap();
+        assert!(!token.exists() && !state.exists());
+        assert!(vault_exists(&data, "default"));
+        assert!(report.backed_up.iter().any(|n| n.contains("auth-state")));
+        assert!(report
+            .purged_storage_keys
+            .iter()
+            .any(|k| k.contains("auth")));
+        assert!(std::fs::read_to_string(&app_storage)
+            .unwrap()
+            .contains("projects"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deep_clear_never_touches_chat_project_workspace() {
+        let base = temp_base("guard");
+        let home = base.join("home");
+        let data = base.join("data");
+        for rel in [
+            ".gemini/antigravity/brain/auth-chat.md",
+            ".gemini/antigravity/projects/auth-project.json",
+            ".gemini/antigravity/conversations/session-chat.json",
+            ".gemini/antigravity/workspace/auth-workspace.json",
+            ".gemini/config/config.json",
+        ] {
+            let path = home.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"keep").unwrap();
+            assert!(is_protected_session_path(&path), "{rel}");
+        }
+        let token = home.join(".gemini").join("jetski-standalone-oauth-token");
+        std::fs::write(&token, b"token").unwrap();
+        deep_clear_session(&home, &data).unwrap();
+        assert!(!token.exists());
+        for rel in [
+            ".gemini/antigravity/brain/auth-chat.md",
+            ".gemini/antigravity/projects/auth-project.json",
+            ".gemini/antigravity/conversations/session-chat.json",
+            ".gemini/antigravity/workspace/auth-workspace.json",
+            ".gemini/config/config.json",
+        ] {
+            assert_eq!(std::fs::read(home.join(rel)).unwrap(), b"keep", "{rel}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

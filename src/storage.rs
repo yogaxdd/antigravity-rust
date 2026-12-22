@@ -372,6 +372,58 @@ fn parse_snapshot_raw(raw: &str) -> Option<Json> {
 /// backup `.bak` dulu (anti-wipe v0.3.5: state project/workspace
 /// UI tidak boleh hilang cuma karena file utama rusak); kosong
 /// hanya bila backup juga tidak terbaca.
+/// Kunci storage yang mungkin menyimpan sesi/auth UI. Nilai tidak
+/// pernah dibaca pemanggil untuk log; hanya nama kunci yang cocok.
+pub fn is_auth_storage_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    [
+        "auth",
+        "oauth",
+        "token",
+        "session",
+        "credential",
+        "account",
+        "login",
+        "signedin",
+        "signed_in",
+        "jetski",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+        && !lower.contains("project")
+        && !lower.contains("workspace")
+        && !lower.contains("conversation")
+}
+
+/// Hapus kunci auth/sesi dari file storage JSON (nativeStorage host
+/// atau app_storage.json Electron), backup .bak dulu. Mengembalikan
+/// nama kunci yang dihapus. Kunci project/workspace tidak disentuh.
+pub fn purge_auth_keys(path: &Path) -> Result<Vec<String>, String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Ok(Vec::new());
+    };
+    let Some(Json::Object(mut items)) = parse_snapshot_raw(&raw) else {
+        return Ok(Vec::new());
+    };
+    let removed: Vec<String> = items
+        .iter()
+        .filter(|(k, _)| is_auth_storage_key(k))
+        .map(|(k, _)| k.clone())
+        .collect();
+    if removed.is_empty() {
+        return Ok(removed);
+    }
+    let _ = std::fs::copy(path, backup_path(path));
+    items.retain(|(k, _)| !is_auth_storage_key(k));
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, Json::Object(items).to_string_compact())
+        .map_err(|e| format!("Gagal menulis storage bersih {}: {e}", tmp.display()))?;
+    let _ = std::fs::remove_file(path);
+    std::fs::rename(&tmp, path)
+        .map_err(|e| format!("Gagal menyimpan storage bersih {}: {e}", path.display()))?;
+    Ok(removed)
+}
+
 pub fn load_snapshot(path: &Path) -> Json {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Json::Object(Vec::new());
@@ -674,6 +726,22 @@ mod tests {
         assert_eq!(outcome.total_keys, 2);
         let backup = std::fs::read_to_string(backup_path(&path)).unwrap();
         assert!(backup.contains("\"a\":1"), "{backup}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_auth_keys_keeps_projects() {
+        let dir =
+            std::env::temp_dir().join(format!("rustivity-storage-purge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app_storage.json");
+        std::fs::write(&path, r#"{"auth.session":"x","oauth_token":"y","projects.list":"keep","workspace.authNote":"keep2"}"#).unwrap();
+        let removed = purge_auth_keys(&path).unwrap();
+        assert_eq!(removed.len(), 2);
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("projects.list"));
+        assert!(!after.contains("oauth_token"));
+        assert!(backup_path(&path).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -458,3 +458,16 @@ area input bawah (fallback profil + versi), tombol
 **Get Rustivity** ke repo ini, waktu mulai. Nama profil saja,
 tanpa email/isi conversation. Discord mati tidak memblokir UI;
 koneksi IPC lokal dicoba ulang dengan backoff.
+
+
+### Akun baru masih terbaca login akun lama
+
+Klik **Bersihkan sesi & login ulang** di account manager. Yang
+dibersihkan hanya token/auth/session: file token kandidat di
+`~/.gemini`, file sesi/state auth di `~/.gemini` + AppData
+Antigravity, kunci auth di storage UI (`app_storage.json` +
+nativeStorage host), dan target Credential Manager
+antigravity/jetski/gemini. Folder brain/projects/conversations/
+workspace/settings/chat **tidak disentuh**; file yang dibersihkan
+dibackup ke `%LOCALAPPDATA%\AgyHost\session-backup\<epoch>` dan
+nama file-nya tercatat di log host. Vault token akun lama aman.

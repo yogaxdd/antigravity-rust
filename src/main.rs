@@ -105,6 +105,8 @@ enum UserEvent {
     /// URL callback localhost ditempel user di account manager;
     /// diteruskan ke listener core lokal, tidak disimpan/di-log.
     AuthCallback(String),
+    /// Tombol Bersihkan sesi & login ulang di account manager.
+    DeepClearSession,
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -958,16 +960,13 @@ impl HostState {
         } else if previous != target || self.awaiting_login {
             // Akun baru / switch tanpa vault: hapus SEMUA kandidat,
             // verifikasi hilang, wajib layar login Welcome to Rustivity.
-            let report = vault::clear_active_tokens_report(&home)?;
+            let report = vault::deep_clear_session(&home, &self.data_dir.clone())?;
             host_log!(
-                "tambah/switch akun tanpa vault {target}: kandidat token dihapus [{}], sudah hilang {}, sisa {}; spawn core wajib layar login",
-                if report.removed.is_empty() {
-                    "tidak ada".into()
-                } else {
-                    report.removed.join(", ")
-                },
-                report.already_missing,
-                report.remaining.len()
+                "tambah/switch akun tanpa vault {target}: token dihapus [{}], file sesi dibackup [{}], kunci auth storage dihapus [{}], credential manager [{}]; spawn core wajib layar login",
+                report.removed.join(", "),
+                report.backed_up.join(", "),
+                report.purged_storage_keys.join(", "),
+                report.credential_targets.join(", ")
             );
             self.awaiting_login = true;
             self.bound_email.clear();
@@ -1421,6 +1420,8 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::AuthLoginScreen);
             } else if body == "auth:clear" {
                 let _ = ipc_proxy.send_event(UserEvent::AuthClear);
+            } else if body == "session:deep-clear" {
+                let _ = ipc_proxy.send_event(UserEvent::DeepClearSession);
             } else if let Some(url) = body.strip_prefix("auth:callback:") {
                 // URL callback berisi state/code: jangan pernah di-log.
                 let _ = ipc_proxy.send_event(UserEvent::AuthCallback(percent_decode(url)));
@@ -2382,7 +2383,7 @@ fn main() {
                         state.stop_core(&allowed);
                         let _ = webview.load_html(&splash::picker_html(
                             &account_cards(&state),
-                            Some("Akun baru masih terbaca login akun lama sesudah token dibersihkan. Tutup Antigravity resmi bila jalan, lalu klik akun ini lagi; devlog urutan tambah akun ada di log host."),
+                            Some("Akun baru masih terbaca login akun lama. Klik tombol Bersihkan sesi & login ulang di bawah: token, file sesi/state core, kunci auth storage, dan target Credential Manager dibersihkan (file sesi dibackup, vault akun lama aman), lalu core di-restart ke layar login. Tutup Antigravity resmi bila masih jalan."),
                         ));
                     }
                     return;
@@ -2442,6 +2443,27 @@ fn main() {
                     host_log!("state layar login dibersihkan (UI bukan layar login lagi)");
                 }
                 state.ui_login_screen = false;
+            }
+            Event::UserEvent(UserEvent::DeepClearSession) => {
+                if win::confirm_box(
+                    "Rustivity — bersihkan sesi & login ulang",
+                    "Bersihkan sesi login aktif dan restart ke layar login?\n\nToken aktif, file sesi/state core (dibackup ke folder session-backup), kunci auth di storage UI, dan target Credential Manager antigravity/jetski/gemini akan dibersihkan. Vault token akun lama, project, dan conversation tidak dihapus.",
+                ) {
+                    state.stop_core(&allowed);
+                    state.token_owner = String::new();
+                    state.fresh_clear_retries = 0;
+                    if let Some(home) = real_home() {
+                        match vault::deep_clear_session(&home, &state.data_dir.clone()) {
+                            Ok(report) => host_log!(
+                                "deep clear sesi manual: token [{}], backup [{}], kunci auth [{}], credential [{}]",
+                                report.removed.join(", "), report.backed_up.join(", "),
+                                report.purged_storage_keys.join(", "), report.credential_targets.join(", ")
+                            ),
+                            Err(e) => host_log!("deep clear sesi manual gagal: {e}"),
+                        }
+                    }
+                    start_current!();
+                }
             }
             Event::UserEvent(UserEvent::AuthCallback(url)) => {
                 // Teruskan GET ke listener callback core lokal.

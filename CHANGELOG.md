@@ -1,5 +1,27 @@
 # Changelog AgyHost
 
+## v0.4.6 — 22 Des 2026
+
+- **Tambah akun benar-benar sampai layar login**: pembersihan sesi
+  dalam untuk akun tanpa vault — file token kandidat, file
+  sesi/state auth core di `~/.gemini` + AppData Antigravity,
+  kunci auth di nativeStorage host + `app_storage.json` Electron,
+  dan target Credential Manager antigravity/jetski/gemini.
+  REA host resmi: data core `~/.gemini/<app_data_dir>`, storage UI
+  `app_storage.json` di userData Electron; tidak ditemukan
+  keytar/safeStorage di host resmi.
+- **Chat/project tidak disentuh**: guard eksplisit folder
+  brain/projects/conversations/workspace/settings/chat dan file
+  settings/config; semua file yang disentuh dibackup ke
+  `%LOCALAPPDATA%\AgyHost\session-backup\<epoch>`, storage
+  dibackup `.bak`, vault akun lama aman. Path yang dibersihkan
+  tercatat nama file-nya di log host.
+- **Tombol "Bersihkan sesi & login ulang"** di account manager
+  bila akun baru masih terbaca login lama, dengan konfirmasi.
+- **Redesign account manager/splash**: kartu akun bersih modern,
+  badge kecil, tombol konsisten, section Tambah akun / Import /
+  Callback rapi, responsif, tanpa box kusam bertumpuk.
+
 ## v0.4.5 — 22 Des 2026
 
 - **Overlay callback di layar login core**: sesudah logout/login

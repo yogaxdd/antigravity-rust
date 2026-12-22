@@ -17,98 +17,78 @@ const STYLE: &str = r#"
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
   body {
-    background: radial-gradient(1100px 650px at 50% -10%, rgba(247,127,0,.38), rgba(247,127,0,0) 60%),
-      linear-gradient(160deg, #2b0306 0%, #6d0810 42%, #a4161a 72%, #d62828 100%);
-    color: #fff5f0;
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: radial-gradient(900px 520px at 50% -12%, rgba(247,127,0,.34), rgba(247,127,0,0) 62%),
+      linear-gradient(165deg, #160708 0%, #2a0a0d 48%, #571016 100%);
+    color: #fff7f2; font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     display: flex; user-select: none; overflow: auto;
   }
-  .wrap { text-align: center; padding: 28px 20px 32px; max-width: 600px; width: 100%; margin: auto; }
-  .logo { width: 72px; height: 72px; object-fit: contain; filter: drop-shadow(0 10px 22px rgba(0,0,0,.45)); margin: 0 auto 14px; animation: float 3.2s ease-in-out infinite; }
-  @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
-  h1 { font-size: 30px; font-weight: 500; letter-spacing: .2px; }
-  .status { margin-top: 26px; color: #ffd9c9; font-size: 14px; min-height: 20px; }
-  .dots { display: flex; gap: 6px; justify-content: center; margin-top: 14px; }
-  .dots span {
-    width: 7px; height: 7px; border-radius: 50%; background: #ffb703;
-    animation: bounce 1.2s ease-in-out infinite;
-  }
+  .wrap { text-align: center; padding: 34px 22px 36px; max-width: 640px; width: 100%; margin: auto; }
+  .logo { width: 64px; height: 64px; object-fit: contain; filter: drop-shadow(0 12px 24px rgba(0,0,0,.5)); margin: 0 auto 12px; }
+  h1 { font-size: 28px; font-weight: 650; letter-spacing: -.4px; }
+  .status { margin: 10px auto 0; max-width: 520px; color: #f3c9b8; font-size: 13.5px; line-height: 1.55; }
+  .dots { display: flex; gap: 6px; justify-content: center; margin-top: 18px; }
+  .dots span { width: 7px; height: 7px; border-radius: 50%; background: #ffb703; animation: bounce 1.2s ease-in-out infinite; }
   .dots span:nth-child(2) { animation-delay: .15s; background: #fb8500; }
   .dots span:nth-child(3) { animation-delay: .3s; background: #ff3d2e; }
   @keyframes bounce { 0%,100% { transform: translateY(0); opacity: .45; } 50% { transform: translateY(-7px); opacity: 1; } }
-  .host { margin-top: 34px; color: #f2b8a0; font-size: 12px; }
-  .error-box {
-    margin-top: 22px; text-align: left; background: rgba(43,3,6,.72);
-    border: 1px solid rgba(255,140,90,.35); border-radius: 12px; padding: 16px 18px;
-    color: #dadce0; font-size: 13.5px; line-height: 1.55;
-    white-space: pre-wrap; word-break: break-word; max-height: 42vh; overflow: auto;
+  .host { margin-top: 30px; color: #d99f8a; font-size: 11.5px; }
+  .error-box, .notice {
+    margin: 18px auto 0; max-width: 560px; text-align: left;
+    background: rgba(255,183,3,.10); border: 1px solid rgba(255,183,3,.35);
+    border-radius: 16px; padding: 14px 16px; color: #ffe9d6;
+    font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
   }
-  .log-path { margin-top: 14px; color: #ffd9c9; font-size: 12.5px; word-break: break-all; }
+  .log-path { margin-top: 14px; color: #f3c9b8; font-size: 12.5px; word-break: break-all; }
   button {
-    margin-top: 22px; background: linear-gradient(90deg, #f77f00, #ffb703); color: #2b0306; border: 0;
-    border-radius: 999px; padding: 10px 26px; font-size: 14px; font-weight: 600;
-    cursor: pointer;
+    background: linear-gradient(90deg, #f77f00, #ffb703); color: #2b0306; border: 0;
+    border-radius: 12px; padding: 10px 20px; font-size: 13.5px; font-weight: 650; cursor: pointer;
   }
-  button:hover { filter: brightness(1.1); }
-  button.secondary { background: rgba(43,3,6,.6); color: #fff5f0; border: 1px solid rgba(255,140,90,.45); }
-  button.secondary:hover { background: rgba(109,8,16,.75); }
-  .btn-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-  .profiles { margin: 22px auto 0; max-width: 560px; width: 100%; text-align: left; }
+  button:hover { filter: brightness(1.08); }
+  button.secondary { background: rgba(255,255,255,.07); color: #fff7f2; border: 1px solid rgba(255,255,255,.16); }
+  button.secondary:hover { background: rgba(255,255,255,.12); }
+  .btn-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 18px; }
+  .section {
+    margin: 22px auto 0; max-width: 560px; width: 100%; text-align: left;
+    background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.09);
+    border-radius: 20px; padding: 18px;
+  }
+  .section-title { font-size: 13px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #ffb59d; margin-bottom: 12px; }
+  .profiles { display: flex; flex-direction: column; gap: 10px; }
   .profile {
-    display: flex; align-items: center; gap: 10px; width: 100%; flex-wrap: wrap;
-    background: rgba(43,3,6,.72); border: 1px solid rgba(255,140,90,.35); border-radius: 14px;
-    padding: 11px 14px; margin-top: 10px; cursor: pointer; color: #fff5f0;
-    font-size: 15px; font-weight: 500; text-align: left;
+    display: flex; align-items: center; gap: 12px; width: 100%; flex-wrap: wrap;
+    background: rgba(255,255,255,.055); border: 1px solid rgba(255,255,255,.10);
+    border-radius: 16px; padding: 13px 14px; cursor: pointer; color: #fff7f2; text-align: left;
+    transition: background .15s ease, border-color .15s ease, transform .15s ease;
   }
-  .profile .actions { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
-  .profile:hover { background: rgba(109,8,16,.8); border-color: #ffb703; }
-  .avatar {
-    width: 36px; height: 36px; border-radius: 50%; flex: none;
-    display: flex; align-items: center; justify-content: center;
-    background: linear-gradient(135deg, #f77f00, #d62828);
-    color: #fff5f0; font-weight: 700; font-size: 16px;
-  }
-  .profile .meta { flex: 1 1 220px; min-width: 0; }
-  .profile .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .profile .sub { color: #ffd9c9; font-size: 12px; margin-top: 2px; }
-  .profile .del {
-    background: none; border: 0; color: #ffd9c9; font-size: 13px;
-    margin: 0; padding: 6px 8px; border-radius: 8px; font-weight: 500;
-  }
-  .profile .del:hover { color: #ffb703; background: rgba(43,3,6,.8); }
-  .add-row { display: flex; gap: 10px; max-width: 560px; width: 100%; margin: 14px auto 0; flex-wrap: wrap; }
-  .add-row input {
-    flex: 1 1 240px; min-width: 0; background: rgba(43,3,6,.72); border: 1px solid rgba(255,140,90,.35); border-radius: 999px;
-    color: #fff5f0; padding: 10px 18px; font-size: 14px; outline: none;
-  }
+  .profile:hover { background: rgba(255,255,255,.09); border-color: rgba(255,183,3,.55); transform: translateY(-1px); }
+  .avatar { width: 40px; height: 40px; border-radius: 13px; flex: none; display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, #ffb703, #d62828); color: #fff7f2; font-weight: 750; font-size: 16px; }
+  .profile .meta { flex: 1 1 200px; min-width: 0; }
+  .profile .name { font-size: 15px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .profile .sub { color: #e8bda9; font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .profile .actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+  .profile .del { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.10); color: #f3c9b8;
+    font-size: 12px; padding: 7px 10px; border-radius: 9px; font-weight: 600; cursor: pointer; }
+  .profile .del:hover { color: #ffb703; border-color: rgba(255,183,3,.5); }
+  .profile .enter { padding: 8px 16px; font-size: 13px; flex: none; }
+  .badges { display: flex; gap: 5px; margin-top: 7px; flex-wrap: wrap; align-items: center; }
+  .badge { font-size: 10.5px; font-weight: 650; border-radius: 999px; padding: 2px 8px; white-space: nowrap;
+    background: rgba(255,183,3,.14); color: #ffcf6b; border: 1px solid rgba(255,183,3,.35); }
+  .badge.login-ok { background: rgba(80,200,120,.13); color: #8fe6ab; border-color: rgba(80,200,120,.35); }
+  .badge.login-no { background: rgba(255,255,255,.06); color: #e8bda9; border-color: rgba(255,255,255,.14); }
+  .add-row { display: flex; gap: 10px; width: 100%; flex-wrap: wrap; }
+  .add-row input { flex: 1 1 220px; min-width: 0; background: rgba(0,0,0,.28); border: 1px solid rgba(255,255,255,.14);
+    border-radius: 12px; color: #fff7f2; padding: 11px 14px; font-size: 13.5px; outline: none; }
   .add-row input:focus { border-color: #ffb703; }
-  .add-row button { margin-top: 0; }
-  .hint { margin-top: 16px; color: #ffd9c9; font-size: 12.5px; line-height: 1.5; }
-  .badges { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; align-items: center; }
-  .badge {
-    font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; white-space: nowrap;
-    background: rgba(255,183,3,.16); color: #ffb703; border: 1px solid rgba(255,183,3,.45);
-  }
-  .badge.login-ok { background: rgba(80,200,120,.14); color: #7ee2a0; border-color: rgba(80,200,120,.45); }
-  .badge.login-no { background: rgba(255,255,255,.08); color: #ffd9c9; border-color: rgba(255,140,90,.4); }
-  .profile .enter {
-    margin: 0; padding: 8px 18px; font-size: 13px; flex: none;
-  }
-  .add-title { margin: 24px auto 0; max-width: 560px; width: 100%; text-align: left; font-size: 14px; font-weight: 600; color: #fff5f0; }
-  .progress {
-    margin: 22px auto 0; max-width: 560px; height: 8px; border-radius: 999px;
-    background: rgba(43,3,6,.7); overflow: hidden; display: none;
-  }
-  .progress > div {
-    height: 100%; width: 0%; border-radius: 999px;
-    background: linear-gradient(90deg, #d62828, #f77f00, #ffb703);
-    transition: width .3s ease;
-  }
+  .add-row input::placeholder { color: #c98f78; }
+  .hint { margin-top: 12px; color: #e8bda9; font-size: 12.5px; line-height: 1.55; }
+  .hint input[type=file] { margin-top: 8px; color: #f3c9b8; font-size: 12.5px; }
+  .progress { margin: 22px auto 0; max-width: 560px; height: 8px; border-radius: 999px; background: rgba(255,255,255,.10); overflow: hidden; display: none; }
+  .progress > div { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #d62828, #f77f00, #ffb703); transition: width .3s ease; }
   @media (max-width: 560px) {
-    .wrap { padding: 20px 14px 26px; }
-    .logo { width: 60px; height: 60px; }
-    h1 { font-size: 26px; }
-    .profile .actions { margin-left: 46px; justify-content: flex-start; }
+    .wrap { padding: 24px 14px 28px; } .logo { width: 54px; height: 54px; } h1 { font-size: 24px; }
+    .section { padding: 14px; border-radius: 16px; }
+    .profile .actions { margin-left: 52px; justify-content: flex-start; }
     .add-row button { flex: 1 1 auto; }
   }
 "#;
@@ -314,44 +294,42 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
         ));
     }
     let notice_html = match notice {
-        Some(msg) => format!(r#"<div class="error-box">{}</div>"#, html_escape(msg)),
+        Some(msg) => format!(
+            r#"<div class="notice">{}</div><div class="btn-row"><button onclick="window.__agyHostPage.ipc('session:deep-clear')">Bersihkan sesi &amp; login ulang</button></div>"#,
+            html_escape(msg)
+        ),
         None => String::new(),
     };
     page(
         "Rustivity — akun",
         &format!(
             r#"<h1>Akun</h1>
-<div class="status">Klik akun untuk langsung pindah. Satu folder data
-bersama untuk semua akun; yang diganti hanya token-nya (vault
-terenkripsi DPAPI), lalu core di-restart.</div>
+<div class="status">Klik akun untuk langsung pindah. Satu folder data bersama;
+yang diganti hanya token-nya, lalu core di-restart.</div>
 {notice_html}
+<div class="section"><div class="section-title">Akun tersimpan</div>
 <div class="profiles">{rows}</div>
-<button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button><div class="add-title">Tambah akun</div>
+<div class="btn-row"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button></div></div>
+<div class="section"><div class="section-title">Tambah akun</div>
 <div class="add-row">
-<input id="agy-new-profile" type="text" maxlength="60"
-       placeholder="Nama akun baru, mis. Akun kedua"
+<input id="agy-new-profile" type="text" maxlength="60" placeholder="Nama akun baru, mis. Akun kedua"
        onkeydown="if(event.key==='Enter')window.__agyHostPage.addProfile()">
 <button onclick="window.__agyHostPage.addProfile()">Tambah akun</button>
 </div>
-<div class="hint">Punya file JSON akun Antigravity Tools
-(email + refresh_token, atau lama email + dpapi_b64 khusus user Windows yang sama)? Import dari file:
-<input type="file" accept=".json,application/json"
-       onchange="window.__agyHostPage.importProfiles(this)"></div>
-<div class="add-title">Callback login localhost</div>
+<div class="hint">Akun baru langsung masuk layar login core. Login Google di Chrome
+yang terbuka, lalu kembali ke Rustivity dan klik Continue.</div>
+<div class="hint">Import JSON Antigravity Tools (email + refresh_token):<br>
+<input type="file" accept=".json,application/json" onchange="window.__agyHostPage.importProfiles(this)"></div></div>
+<div class="section"><div class="section-title">Callback login localhost</div>
 <div class="add-row">
 <input id="agy-callback-url" type="text" autocomplete="off" spellcheck="false"
        placeholder="Tempel URL callback localhost"
        onkeydown="if(event.key==='Enter')window.__agyHostPage.sendCallback()">
 <button onclick="window.__agyHostPage.sendCallback()">Kirim callback</button>
 </div>
-<div class="hint">Kalau Chrome gagal membuka halaman sesudah login,
-salin URL <b>http://localhost:&lt;port&gt;/auth/callback?...</b> dari
-address bar Chrome, tempel di sini, lalu Kirim callback. URL tidak
-disimpan dan tidak dicatat ke log.</div>
-<div class="hint">Akun baru langsung masuk layar login core: login
-Google di Chrome yang terbuka, lalu kembali ke AgyHost dan klik
-Continue. Jangan tutup AgyHost selama login berlangsung.
-Sesudah itu akun ini tidak minta login ulang.</div>
+<div class="hint">Kalau Chrome gagal membuka halaman sesudah login, salin URL
+<b>http://localhost:&lt;port&gt;/auth/callback?...</b> dari address bar Chrome,
+tempel di sini. URL tidak disimpan dan tidak dicatat ke log.</div></div>
 {PAGE_SCRIPT}"#
         ),
     )
