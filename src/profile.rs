@@ -21,6 +21,9 @@ pub const DEFAULT_NAME: &str = "Akun utama";
 pub struct Profile {
     pub slug: String,
     pub name: String,
+    /// Email akun (dari import JSON / token core), tampil di
+    /// account manager. Kosong bila belum diketahui.
+    pub email: String,
     pub created_at: u64,
     pub last_used_at: u64,
 }
@@ -211,6 +214,7 @@ pub struct ProfileStore {
     /// Profil tambahan saja; default selalu implisit, tidak disimpan.
     pub profiles: Vec<Profile>,
     pub last_profile: String,
+    pub default_email: String,
 }
 
 impl Default for ProfileStore {
@@ -218,6 +222,7 @@ impl Default for ProfileStore {
         Self {
             profiles: Vec::new(),
             last_profile: DEFAULT_SLUG.to_string(),
+            default_email: String::new(),
         }
     }
 }
@@ -392,15 +397,18 @@ fn json_escape(raw: &str) -> String {
 pub fn store_to_json(store: &ProfileStore) -> String {
     let mut out = String::from("{\n  \"last_profile\": \"");
     out.push_str(&json_escape(&store.last_profile));
+    out.push_str("\",\n  \"default_email\": \"");
+    out.push_str(&json_escape(&store.default_email));
     out.push_str("\",\n  \"profiles\": [");
     for (i, p) in store.profiles.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push_str(&format!(
-            "\n    {{\"slug\": \"{}\", \"name\": \"{}\", \"created_at\": {}, \"last_used_at\": {}}}",
+            "\n    {{\"slug\": \"{}\", \"name\": \"{}\", \"email\": \"{}\", \"created_at\": {}, \"last_used_at\": {}}}",
             json_escape(&p.slug),
             json_escape(&p.name),
+            json_escape(&p.email),
             p.created_at,
             p.last_used_at
         ));
@@ -417,6 +425,9 @@ pub fn store_to_json(store: &ProfileStore) -> String {
 /// dengan slug tidak valid dibuang, bukan membuat host gagal start.
 pub fn store_from_json(raw: &str) -> ProfileStore {
     let mut store = ProfileStore::default();
+    if let Some(email) = extract_string_field(raw, "default_email") {
+        store.default_email = email;
+    }
     if let Some(last) = extract_string_field(raw, "last_profile") {
         if last == DEFAULT_SLUG || validate_slug(&last).is_ok() {
             store.last_profile = last;
@@ -448,6 +459,7 @@ pub fn store_from_json(raw: &str) -> ProfileStore {
         store.profiles.push(Profile {
             slug,
             name,
+            email: extract_string_field(chunk, "email").unwrap_or_default(),
             created_at: extract_u64_field(chunk, "created_at").unwrap_or(0),
             last_used_at: extract_u64_field(chunk, "last_used_at").unwrap_or(0),
         });
@@ -526,6 +538,7 @@ impl ProfileStore {
         let mut all = vec![Profile {
             slug: DEFAULT_SLUG.to_string(),
             name: DEFAULT_NAME.to_string(),
+            email: self.default_email.clone(),
             created_at: 0,
             last_used_at: 0,
         }];
@@ -552,11 +565,23 @@ impl ProfileStore {
         let profile = Profile {
             slug,
             name,
+            email: String::new(),
             created_at: now,
             last_used_at: 0,
         };
         self.profiles.push(profile.clone());
         Ok(profile)
+    }
+
+    pub fn set_email(&mut self, slug: &str, email: &str) {
+        if email.is_empty() {
+            return;
+        }
+        if slug == DEFAULT_SLUG {
+            self.default_email = email.to_string();
+        } else if let Some(p) = self.profiles.iter_mut().find(|p| p.slug == slug) {
+            p.email = email.to_string();
+        }
     }
 
     pub fn mark_used(&mut self, slug: &str) {
@@ -859,17 +884,16 @@ mod tests {
         let mut store = ProfileStore::default();
         let p = store.add("Akun Kedua").unwrap();
         store.mark_used(&p.slug);
-        // Token profil kedua ada; default tidak.
-        let token = token_file_path(&data, &p.slug, Some(&real_home)).unwrap();
-        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
-        std::fs::write(&token, b"dummy").unwrap();
+        // Vault profil kedua ada; default tidak.
+        let vault = crate::vault::vault_path(&data, &p.slug).unwrap();
+        std::fs::create_dir_all(vault.parent().unwrap()).unwrap();
+        std::fs::write(&vault, b"dummy").unwrap();
 
         let cards = account_cards(&store, &p.slug, &data, Some(&real_home));
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].profile.slug, DEFAULT_SLUG);
-        // Akun utama token tidak ketemu = Unknown, bukan Belum
-        // login (core bisa signed_in lewat jalur lain).
-        assert_eq!(cards[0].login, LoginStatus::Unknown);
+        // Token-swap: tanpa vault/token aktif = Belum login.
+        assert_eq!(cards[0].login, LoginStatus::NotLoggedIn);
         assert!(!cards[0].is_current && !cards[0].is_last);
         assert_eq!(cards[1].profile.slug, p.slug);
         assert_eq!(cards[1].login, LoginStatus::LoggedIn);

@@ -149,6 +149,16 @@ window.__agyHostPage = (function () {
       if (!name) { el.focus(); return; }
       agyIpc('profile:add:' + encodeURIComponent(name));
     },
+    importProfiles: function (input) {
+      var f = input.files && input.files[0];
+      if (!f) return;
+      if (f.size > 262144) { alert('File import kepanjangan (maks 256 KB).'); return; }
+      var reader = new FileReader();
+      reader.onload = function () {
+        agyIpc('profile:import:' + encodeURIComponent(String(reader.result || '')));
+      };
+      reader.readAsText(f);
+    },
     delProfile: function (slug, name) {
       if (confirm('Hapus profil "' + name + '"?\n\nVault token akun ini akan dihapus permanen. Project/conversation bersama dan akun lain tidak terpengaruh.')) {
         agyIpc('profile:delete:' + slug);
@@ -234,10 +244,12 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
             .unwrap_or('A')
             .to_uppercase()
             .to_string();
-        let sub = if p.is_default() {
-            "Login + data Antigravity resmi"
+        let sub = if !p.email.is_empty() {
+            p.email.clone()
+        } else if p.is_default() {
+            "Login + data Antigravity resmi".to_string()
         } else {
-            "Token-swap · folder data bersama"
+            "Token-swap · folder data bersama".to_string()
         };
         let mut badges = String::new();
         if card.is_current {
@@ -300,6 +312,10 @@ terenkripsi DPAPI), lalu core di-restart.</div>
        onkeydown="if(event.key==='Enter')window.__agyHostPage.addProfile()">
 <button onclick="window.__agyHostPage.addProfile()">Tambah akun</button>
 </div>
+<div class="hint">Punya file JSON akun Antigravity Tools
+(email + refresh_token)? Import dari file:
+<input type="file" accept=".json,application/json"
+       onchange="window.__agyHostPage.importProfiles(this)"></div>
 <div class="hint">Akun baru langsung masuk layar login core: login
 Google di Chrome yang terbuka, lalu kembali ke AgyHost dan klik
 Continue. Jangan tutup AgyHost selama login berlangsung.
@@ -365,6 +381,7 @@ mod tests {
                 profile: Profile {
                     slug: DEFAULT_SLUG.into(),
                     name: DEFAULT_NAME.into(),
+                    email: String::new(),
                     created_at: 0,
                     last_used_at: 0,
                 },
@@ -376,6 +393,7 @@ mod tests {
                 profile: Profile {
                     slug: "akun-kedua".into(),
                     name: "Akun <Kedua>".into(),
+                    email: "kedua@example.com".into(),
                     created_at: 1,
                     last_used_at: 2,
                 },

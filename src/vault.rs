@@ -105,23 +105,22 @@ pub fn snapshot_token_file(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(format!("Gagal membaca file token core: {e}")),
     };
-    let encrypted = encrypt(&bytes)?;
-    write_atomic(vault_file, &encrypted)?;
+    // Ekstrak email/refresh_token bila file token core JSON;
+    // byte utuh tetap disimpan sebagai fallback injeksi.
+    let text = String::from_utf8_lossy(&bytes);
+    let account = AccountVault {
+        email: extract_json_string(&text, "email").unwrap_or_default(),
+        refresh_token: extract_json_string(&text, "refresh_token").unwrap_or_default(),
+        core_token_b64: b64_encode(&bytes),
+    };
+    save_account_vault(vault_file, &account, encrypt)?;
     Ok(true)
 }
 
 /// Injeksi vault terdekripsi ke lokasi token core secara atomik.
 pub fn inject_vault(vault_file: &Path, token_file: &Path, decrypt: CryptFn) -> Result<(), String> {
-    let encrypted =
-        std::fs::read(vault_file).map_err(|e| format!("Vault token tidak bisa dibaca: {e}"))?;
-    if encrypted.is_empty() {
-        return Err("Vault token kosong.".into());
-    }
-    let bytes = decrypt(&encrypted)?;
-    if bytes.is_empty() {
-        return Err("Token hasil dekripsi kosong.".into());
-    }
-    write_atomic(token_file, &bytes)
+    let account = load_account_vault(vault_file, decrypt)?;
+    write_atomic(token_file, &account.core_token_bytes()?)
 }
 
 /// Hapus semua kandidat token aktif (buat layar login akun baru).
@@ -325,10 +324,257 @@ mod tests {
     }
 
     #[test]
+    fn import_json_email_refresh_dummy() {
+        // Token dummy palsu, bukan token asli siapa pun.
+        let raw = r#"[
+          {"email":"satu@example.com","refresh_token":"1//dummy-satu"},
+          {"email":"dua@example.com","token":{"refresh_token":"1//dummy-dua"}},
+          {"email":"satu@example.com","refresh_token":"1//dummy-satu"}
+        ]"#;
+        let accounts = parse_import_json(raw);
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts[0].email, "satu@example.com");
+        assert_eq!(accounts[1].email, "dua@example.com");
+        // Vault JSON roundtrip + injeksi refresh-only.
+        let base = temp_base("import");
+        let vault = base.join("akun.bin");
+        save_account_vault(&vault, &accounts[0], stub_encrypt).unwrap();
+        let loaded = load_account_vault(&vault, stub_decrypt).unwrap();
+        assert_eq!(loaded, accounts[0]);
+        let token = base.join("token");
+        inject_vault(&vault, &token, stub_decrypt).unwrap();
+        let written = std::fs::read_to_string(&token).unwrap();
+        assert!(written.contains("satu@example.com"));
+        assert!(written.contains("refresh_token"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn vault_path_rejects_traversal() {
         let data = Path::new("data");
         assert!(vault_path(data, "../evil").is_none());
         assert!(vault_path(data, "default").is_some());
         assert!(vault_path(data, "akun-2").is_some());
     }
+}
+
+/// Isi vault satu akun (terenkripsi DPAPI di disk).
+/// Format Antigravity Tools: email + refresh_token. `core_token`
+/// adalah byte file token core utuh (base64) sebagai fallback
+/// injeksi, karena format file token core tidak terdokumentasi;
+/// bila core_token kosong, switch menulis JSON
+/// {email, refresh_token} ke lokasi token core (best-effort).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountVault {
+    pub email: String,
+    pub refresh_token: String,
+    pub core_token_b64: String,
+}
+
+fn json_escape(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Ambil field string JSON pertama dengan nama `field` (parser
+/// kecil toleran, cukup untuk format yang kita tulis / import).
+pub fn extract_json_string(raw: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{field}\"");
+    let mut from = 0;
+    while let Some(rel) = raw[from..].find(&needle) {
+        let start = from + rel + needle.len();
+        let rest = raw[start..].trim_start();
+        if let Some(rest) = rest.strip_prefix(':') {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('"') {
+                let mut out = String::new();
+                let mut chars = rest.chars();
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '"' => return Some(out),
+                        '\\' => match chars.next()? {
+                            '"' => out.push('"'),
+                            '\\' => out.push('\\'),
+                            '/' => out.push('/'),
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            'u' => {
+                                let hex: String = chars.by_ref().take(4).collect();
+                                let code = u32::from_str_radix(&hex, 16).ok()?;
+                                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                            }
+                            _ => return None,
+                        },
+                        c => out.push(c),
+                    }
+                }
+                return None;
+            }
+        }
+        from = start;
+    }
+    None
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn b64_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(B64[(b[0] >> 2) as usize] as char);
+        out.push(B64[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            B64[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn b64_decode(raw: &str) -> Option<Vec<u8>> {
+    let mut vals = Vec::new();
+    for ch in raw.bytes() {
+        if ch == b'=' {
+            break;
+        }
+        vals.push(B64.iter().position(|&c| c == ch)? as u32);
+    }
+    let mut out = Vec::new();
+    for chunk in vals.chunks(4) {
+        if chunk.len() < 2 {
+            return None;
+        }
+        let n = (chunk[0] << 18)
+            | (chunk[1] << 12)
+            | (chunk.get(2).copied().unwrap_or(0) << 6)
+            | chunk.get(3).copied().unwrap_or(0);
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+impl AccountVault {
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"rustivity_vault\":1,\"email\":\"{}\",\"refresh_token\":\"{}\",\"core_token_b64\":\"{}\"}}",
+            json_escape(&self.email),
+            json_escape(&self.refresh_token),
+            json_escape(&self.core_token_b64)
+        )
+    }
+
+    /// Parse isi vault terdekripsi. Vault lama (byte token core
+    /// mentah, pra format email) dikenali sebagai core_token saja.
+    pub fn from_plain(plain: &[u8]) -> AccountVault {
+        if let Ok(text) = std::str::from_utf8(plain) {
+            if text.contains("\"rustivity_vault\"") {
+                return AccountVault {
+                    email: extract_json_string(text, "email").unwrap_or_default(),
+                    refresh_token: extract_json_string(text, "refresh_token").unwrap_or_default(),
+                    core_token_b64: extract_json_string(text, "core_token_b64").unwrap_or_default(),
+                };
+            }
+        }
+        AccountVault {
+            email: String::new(),
+            refresh_token: String::new(),
+            core_token_b64: b64_encode(plain),
+        }
+    }
+
+    /// Byte yang ditulis ke lokasi token core saat switch.
+    pub fn core_token_bytes(&self) -> Result<Vec<u8>, String> {
+        if !self.core_token_b64.is_empty() {
+            return b64_decode(&self.core_token_b64)
+                .filter(|b| !b.is_empty())
+                .ok_or_else(|| "core_token di vault rusak.".to_string());
+        }
+        if self.refresh_token.is_empty() {
+            return Err("Vault tidak punya refresh_token maupun token core.".into());
+        }
+        Ok(format!(
+            "{{\"email\":\"{}\",\"refresh_token\":\"{}\"}}",
+            json_escape(&self.email),
+            json_escape(&self.refresh_token)
+        )
+        .into_bytes())
+    }
+}
+
+pub fn save_account_vault(
+    vault_file: &Path,
+    account: &AccountVault,
+    encrypt: CryptFn,
+) -> Result<(), String> {
+    let encrypted = encrypt(account.to_json().as_bytes())?;
+    write_atomic(vault_file, &encrypted)
+}
+
+pub fn load_account_vault(vault_file: &Path, decrypt: CryptFn) -> Result<AccountVault, String> {
+    let encrypted =
+        std::fs::read(vault_file).map_err(|e| format!("Vault token tidak bisa dibaca: {e}"))?;
+    if encrypted.is_empty() {
+        return Err("Vault token kosong.".into());
+    }
+    Ok(AccountVault::from_plain(&decrypt(&encrypted)?))
+}
+
+/// Parse file import format Antigravity Tools: array JSON berisi
+/// objek {email, refresh_token} (juga menerima objek tunggal /
+/// token.refresh_token). Nilai token tidak pernah dicatat pemanggil.
+pub fn parse_import_json(raw: &str) -> Vec<AccountVault> {
+    let mut accounts = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = raw[from..].find("\"refresh_token\"") {
+        let at = from + rel;
+        // Email terdekat sebelum refresh_token ini (objek yang sama).
+        let window_start = raw[..at].rfind('{').unwrap_or(0);
+        let email = extract_json_string(&raw[window_start..at], "email").unwrap_or_default();
+        let Some(refresh_token) = extract_json_string(&raw[at..], "refresh_token") else {
+            break;
+        };
+        from = at + 15;
+        if refresh_token.is_empty()
+            || accounts
+                .iter()
+                .any(|a: &AccountVault| a.refresh_token == refresh_token)
+        {
+            continue;
+        }
+        accounts.push(AccountVault {
+            email,
+            refresh_token,
+            core_token_b64: String::new(),
+        });
+    }
+    accounts
 }

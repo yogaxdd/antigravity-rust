@@ -20,6 +20,11 @@
   vault sesudah login. **Hapus akun** = hapus vault saja.
 - **Migrasi profil lama**: token home terisolasi diimpor ke vault
   bila ada; folder profil lama tidak dihapus otomatis.
+- **Format akun Antigravity Tools**: vault menyimpan email +
+  refresh_token terenkripsi DPAPI (byte token core utuh hanya
+  fallback injeksi), import array JSON email+refresh_token dari
+  file di account manager, email akun tampil di kartu akun.
+  Switch menulis token akun tujuan ke lokasi core lalu restart.
 - Peringatan keamanan di README: host kini menyimpan salinan
   token terenkripsi DPAPI; jangan share folder `tokens`.
 

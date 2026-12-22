@@ -106,12 +106,18 @@ Sejak v0.4.1 switch account adalah **token-swap satu folder**
   (`jetski-standalone-oauth-token`). Klik akun tujuan = core
   dimatikan bersih, token akun sekarang di-snapshot, token akun
   tujuan diinjeksi, core di-restart, UI refresh.
-- **Vault token per akun** di
+- **Vault token per akun** format Antigravity Tools
+  (email + refresh_token, plus byte token core sebagai fallback
+  injeksi karena format file token core tidak terdokumentasi) di
   `%LOCALAPPDATA%\AgyHost\tokens\<slug>.bin`, terenkripsi
   **DPAPI user-scope** (hanya user Windows kamu yang bisa
   mendekripsi). Host menyalin byte token apa adanya: tidak pernah
   parse, log, atau menampilkan isinya. Badge "Sudah login" dari
   keberadaan vault / token aktif akun itu.
+- **Import JSON Antigravity Tools** dari file di account manager:
+  array berisi objek `email` + `refresh_token`. Account manager
+  menampilkan email akun. Import hanya dari file, jangan tempel
+  token di chat.
 - **Tambah akun**: token akun sekarang disimpan, token aktif
   dikosongkan, core restart ke layar login. Sesudah login akun
   baru, tokennya otomatis tersimpan ke vault akun itu.

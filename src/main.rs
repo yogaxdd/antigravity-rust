@@ -106,6 +106,7 @@ enum UserEvent {
     SelectProfile(String),
     AddProfile(String),
     DeleteProfile(String),
+    ImportProfiles(String),
     ProvisionDownload,
     SnapshotToken(u64),
     WindowControl(String),
@@ -777,18 +778,27 @@ impl HostState {
     /// Snapshot token aktif ke vault akun pemiliknya (byte apa
     /// adanya, DPAPI). Dipanggil sesudah core mati / berkala sesudah
     /// login, supaya token hasil login akun baru tersimpan.
-    fn snapshot_active_token(&self, slug: &str) -> Result<bool, String> {
+    fn snapshot_active_token(&mut self, slug: &str) -> Result<bool, String> {
         let Some(home) = real_home() else {
             return Err("Home user tidak diketahui (USERPROFILE kosong).".into());
         };
         let Some(vault_file) = vault::vault_path(&self.data_dir, slug) else {
             return Err(format!("Slug akun tidak aman: {slug}"));
         };
-        vault::snapshot_token_file(
+        let saved = vault::snapshot_token_file(
             &vault::active_token_path(&home),
             &vault_file,
             vault::dpapi_encrypt,
-        )
+        )?;
+        if saved {
+            if let Ok(account) = vault::load_account_vault(&vault_file, vault::dpapi_decrypt) {
+                if !account.email.is_empty() {
+                    self.store.set_email(slug, &account.email);
+                    self.save_store();
+                }
+            }
+        }
+        Ok(saved)
     }
 
     /// Token-swap ke akun current sebelum spawn core: snapshot token
@@ -1178,6 +1188,9 @@ fn main() {
                 let name = percent_decode(name);
                 host_log!("ipc profile:add nama={name:?}");
                 let _ = ipc_proxy.send_event(UserEvent::AddProfile(name));
+            } else if let Some(raw) = body.strip_prefix("profile:import:") {
+                host_log!("ipc profile:import (isi file tidak dicatat)");
+                let _ = ipc_proxy.send_event(UserEvent::ImportProfiles(percent_decode(raw)));
             } else if let Some(slug) = body.strip_prefix("profile:delete:") {
                 host_log!("ipc profile:delete slug={slug}");
                 let _ = ipc_proxy.send_event(UserEvent::DeleteProfile(slug.to_string()));
@@ -1834,6 +1847,68 @@ fn main() {
                         ));
                     }
                 }
+            }
+            Event::UserEvent(UserEvent::ImportProfiles(raw)) => {
+                // Import JSON Antigravity Tools dari file: array
+                // {email, refresh_token}. Nilai token tidak dicatat.
+                let accounts = vault::parse_import_json(&raw);
+                if accounts.is_empty() {
+                    let _ = webview.load_html(&splash::picker_html(
+                        &account_cards(&state),
+                        Some("File import tidak berisi akun valid (butuh email + refresh_token)."),
+                    ));
+                    return;
+                }
+                let mut imported = 0;
+                for account in accounts {
+                    let slug = profile::slugify(
+                        account.email.split('@').next().unwrap_or("akun-import"),
+                    );
+                    let slug = if slug.is_empty() || slug == profile::DEFAULT_SLUG {
+                        format!("akun-import-{}", imported + 1)
+                    } else {
+                        slug
+                    };
+                    if state.store.find(&slug).is_none() {
+                        let name = if account.email.is_empty() {
+                            slug.clone()
+                        } else {
+                            account.email.clone()
+                        };
+                        if state.store.add(&name).is_err() {
+                            continue;
+                        }
+                        // add() slugify nama; pakai slug hasil add.
+                    }
+                    let target = state
+                        .store
+                        .all_profiles()
+                        .into_iter()
+                        .find(|p| p.email == account.email && !account.email.is_empty())
+                        .map(|p| p.slug)
+                        .unwrap_or(slug);
+                    if let Some(vault_file) = vault::vault_path(&state.data_dir, &target) {
+                        if vault::save_account_vault(
+                            &vault_file,
+                            &account,
+                            vault::dpapi_encrypt,
+                        )
+                        .is_ok()
+                        {
+                            state.store.set_email(&target, &account.email);
+                            imported += 1;
+                        }
+                    }
+                }
+                state.save_store();
+                sync_tray_accounts(&state);
+                host_log!("import akun dari file: {imported} akun tersimpan ke vault");
+                let _ = webview.load_html(&splash::picker_html(
+                    &account_cards(&state),
+                    Some(&format!(
+                        "{imported} akun terimport ke vault. Klik akunnya untuk switch (core di-restart)."
+                    )),
+                ));
             }
             Event::UserEvent(UserEvent::ProvisionDownload) => {
                 if state.provisioning {
