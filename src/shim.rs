@@ -1901,8 +1901,8 @@ mod tests {
         assert!(shim.contains("Welcome to Rustivity"));
         assert!(shim.contains(r#"__agyElText(el) === "Welcome to Antigravity""#));
         assert!(shim.contains("__agyDetectAuth"));
-        assert!(shim.contains("auth:signed-in:"));
-        assert!(shim.contains("auth:login-screen"));
+        assert!(shim.contains(":signed-in:"));
+        assert!(shim.contains(":login-screen"));
         // Overlay callback layar login (v0.4.5).
         assert!(shim.contains("agyhost-login-callback"));
         assert!(shim.contains("Tempel URL callback localhost"));
@@ -1911,7 +1911,7 @@ mod tests {
         assert!(shim.contains("__agyLoginCallbackOverlay(state === \"login-screen\")"));
         assert!(shim.contains("auth:callback:"));
         assert!(shim.contains("input.value = \"\";"));
-        assert!(shim.contains("auth:clear"));
+        assert!(shim.contains(":clear"));
         assert!(shim.contains("New Conversation"));
         assert!(shim.contains("Ask anything"));
         assert!(shim.contains("appShell"));

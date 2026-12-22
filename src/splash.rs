@@ -319,10 +319,11 @@ yang diganti hanya token-nya, lalu core di-restart.</div>
        onkeydown="if(event.key==='Enter')window.__agyHostPage.addProfile()">
 <button onclick="window.__agyHostPage.addProfile()">Tambah akun</button>
 </div>
-<div class="btn-row" style="justify-content:flex-start"><button onclick="window.__agyHostPage.ipc('profile:add-google')">Tambah akun Google</button></div>
-<div class="hint">Cara ala 9router: login Google di browser default lewat host Rustivity,
-tanpa membuka UI Antigravity. Akun tersimpan ke vault, switch tinggal klik.
-Tambah akun manual di atas tetap masuk layar login core.</div>
+<div class="btn-row" style="justify-content:flex-start"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:add-google')">OAuth host (eksperimental berisiko)</button></div>
+<div class="hint">Jalur utama yang lebih aman: <b>Tambah akun manual</b> di atas masuk layar
+login resmi core, sesudah login token tersimpan ke vault; atau <b>import JSON</b>
+tervalidasi di bawah. OAuth host memakai client Antigravity dari Rustivity dan
+berisiko anti-abuse/ToS — hanya bila kamu sadar risikonya.</div>
 <div class="hint">Import JSON Antigravity Tools / 9router (email + refresh_token/refreshToken):<br>
 <input type="file" accept=".json,application/json" onchange="window.__agyHostPage.importProfiles(this)"></div></div>
 <div class="section"><div class="section-title">Callback login localhost</div>
@@ -459,7 +460,7 @@ mod tests {
         assert!(html.contains("Akun &lt;Kedua&gt;"));
         assert!(html.contains("profile:delete:"));
         assert!(html.contains("Tambah akun"));
-        assert!(html.contains("Tambah akun Google"));
+        assert!(html.contains("eksperimental berisiko"));
         // Kartu akun: badge aktif/terakhir + status login + tombol.
         assert!(html.contains("Aktif"));
         assert!(html.contains("Terakhir dipakai"));
@@ -478,7 +479,7 @@ mod tests {
         assert!(html.contains("margin: auto"));
         assert!(html.contains(">Masuk</button>"));
         assert!(html.contains(">Switch</button>"));
-        assert!(html.contains("Tambah akun Google"));
+        assert!(html.contains("eksperimental berisiko"));
         // Default tidak punya tombol hapus: hanya satu tombol hapus.
         assert_eq!(html.matches("__agyHostPage.delProfile(").count(), 1);
         // Namespace anti-bentrok (bug LOQ v0.2.5): tidak ada deklarasi

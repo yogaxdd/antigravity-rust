@@ -1,7 +1,9 @@
-//! Add account OAuth host ala 9router/Antigravity Manager (v0.4.7).
-//! Host membuka OAuth Google di browser default, listener callback
-//! lokal host sendiri menerima code, menukar jadi refresh_token,
-//! ambil email userinfo, simpan vault DPAPI. Tanpa membuka UI core.
+//! OAuth host EKSPERIMENTAL BERISIKO (bukan jalur utama add
+//! account): consent screen bilang Antigravity, penerima token
+//! Rustivity — risiko anti-abuse/ToS sedang-tinggi menurut laporan
+//! riset. Jalur utama: login resmi di core lalu vault, atau import
+//! JSON tervalidasi. Modul ini juga menyediakan refresh grant +
+//! validasi import (refresh + userinfo) untuk switch account.
 //!
 //! Parameter terbukti dari REA host resmi
 //! (dist/remote/signInUrls.js): client_id personal Antigravity,
@@ -25,6 +27,30 @@ pub const CALLBACK_PATH: &str = "/callback";
 pub struct OAuthAccount {
     pub email: String,
     pub refresh_token: String,
+    pub access_token: String,
+    pub id_token: String,
+    pub expiry_epoch: i64,
+}
+
+fn json_number(raw: &str, key: &str) -> Option<i64> {
+    let needle = format!("\"{key}\"");
+    let pos = raw.find(&needle)?;
+    let rest = raw[pos + needle.len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
+fn now_epoch() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn percent_encode(raw: &str) -> String {
@@ -216,7 +242,7 @@ fn exchange_code(
     code: &str,
     verifier: &str,
     redirect_uri: &str,
-) -> Result<(String, String), String> {
+) -> Result<OAuthAccount, String> {
     let mut form = format!(
         "code={}&client_id={}&redirect_uri={}&grant_type=authorization_code&code_verifier={}",
         percent_encode(code),
@@ -245,7 +271,13 @@ fn exchange_code(
     let refresh = json_string(&body, "refresh_token").ok_or(
         "refresh_token tidak diberikan Google; coba lagi dan setujui consent sampai selesai",
     )?;
-    Ok((access, refresh))
+    Ok(OAuthAccount {
+        email: String::new(),
+        refresh_token: refresh,
+        access_token: access,
+        id_token: json_string(&body, "id_token").unwrap_or_default(),
+        expiry_epoch: now_epoch() + json_number(&body, "expires_in").unwrap_or(3599),
+    })
 }
 
 fn fetch_email(access_token: &str) -> Result<String, String> {
@@ -326,13 +358,96 @@ pub fn add_account_google(
             Err(e) => return Err(format!("listener callback gagal: {e}")),
         }
     };
-    let (access, refresh) =
-        exchange_code(client_id, client_secret, &code, &verifier, &redirect_uri)?;
-    let email = fetch_email(&access)?;
-    Ok(OAuthAccount {
-        email,
-        refresh_token: refresh,
-    })
+    let mut account = exchange_code(client_id, client_secret, &code, &verifier, &redirect_uri)?;
+    account.email = fetch_email(&account.access_token)?;
+    Ok(account)
+}
+
+/// Refresh grant akun tujuan sebelum switch: POST grant_type=
+/// refresh_token ke oauth2.googleapis.com/token. Client secret
+/// dari settings/env user bila ada; tanpa secret dicoba PKCE-less
+/// dan error Google diteruskan jelas (jangan hardcode secret
+/// Manager/9router). Respons tidak di-log.
+pub fn refresh_grant(
+    client_id: &str,
+    client_secret: &str,
+    grant: &crate::credstore::Grant,
+) -> Result<crate::credstore::Grant, String> {
+    if grant.is_fresh(now_epoch()) {
+        return Ok(grant.clone());
+    }
+    let client_id = if client_id.trim().is_empty() {
+        DEFAULT_CLIENT_ID
+    } else {
+        client_id.trim()
+    };
+    let mut form = format!(
+        "client_id={}&refresh_token={}&grant_type=refresh_token",
+        percent_encode(client_id),
+        percent_encode(&grant.refresh_token)
+    );
+    if !client_secret.trim().is_empty() {
+        form.push_str(&format!(
+            "&client_secret={}",
+            percent_encode(client_secret.trim())
+        ));
+    }
+    let config = format!(
+        "url = \"https://oauth2.googleapis.com/token\"\nrequest = \"POST\"\nheader = \"Content-Type: application/x-www-form-urlencoded\"\ndata = \"{}\"\n",
+        curl_escape(&form)
+    );
+    let body = curl_config(&config)?;
+    if let Some(err) = json_string(&body, "error") {
+        let desc = json_string(&body, "error_description").unwrap_or_default();
+        return Err(format!(
+            "refresh token akun tujuan ditolak Google ({err} {desc}). Token bisa sudah dicabut/expired, atau client_secret belum diisi di settings.json AgyHost (google_client_secret dari OAuth client milikmu). Switch dibatalkan, akun lama tidak diubah."
+        ));
+    }
+    let access = json_string(&body, "access_token")
+        .ok_or("access_token tidak ada di respons refresh Google")?;
+    let mut fresh = grant.clone();
+    fresh.access_token = access;
+    if let Some(refresh) = json_string(&body, "refresh_token") {
+        fresh.refresh_token = refresh;
+    }
+    if let Some(id) = json_string(&body, "id_token") {
+        fresh.id_token = Some(id);
+    }
+    fresh.expiry_epoch = now_epoch() + json_number(&body, "expires_in").unwrap_or(3599);
+    // Verifikasi email grant hasil refresh = email tujuan.
+    let email = fetch_email(&fresh.access_token)?;
+    if !fresh.email.is_empty() && !email.eq_ignore_ascii_case(&fresh.email) {
+        return Err("Email hasil refresh beda dari email akun tujuan; switch dibatalkan.".into());
+    }
+    fresh.email = email;
+    Ok(fresh)
+}
+
+/// Validasi import: refresh token -> access segar + userinfo email
+/// asli (pola Manager). Akun invalid = Err, bukan terimport bohong.
+pub fn validate_import_account(
+    client_id: &str,
+    client_secret: &str,
+    account: &crate::vault::AccountVault,
+) -> Result<crate::vault::AccountVault, String> {
+    let grant = account
+        .to_grant()
+        .ok_or("akun import tidak punya refresh_token")?;
+    // Access import yang masih segar cukup diverifikasi userinfo;
+    // selain itu refresh dulu.
+    let fresh = if grant.is_fresh(now_epoch()) {
+        let email = fetch_email(&grant.access_token)?;
+        let mut g = grant.clone();
+        g.email = email;
+        g
+    } else {
+        refresh_grant(client_id, client_secret, &grant)?
+    };
+    let mut validated = crate::vault::AccountVault::from_grant(&fresh);
+    if validated.project_id.is_empty() {
+        validated.project_id = account.project_id.clone();
+    }
+    Ok(validated)
 }
 
 #[cfg(test)]

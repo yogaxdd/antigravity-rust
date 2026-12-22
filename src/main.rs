@@ -52,6 +52,7 @@
 
 mod cli;
 mod core;
+mod credstore;
 mod discord;
 mod log;
 mod oauth;
@@ -96,13 +97,11 @@ enum UserEvent {
     ToggleDiscordRpc,
     RpcProject(String),
     RpcModel(String),
-    /// UI core signed_in (email tampil); email lokal, tidak di-log.
-    AuthSignedIn(String),
-    /// Layar login UI core tampil (OAuth mungkin berjalan).
-    AuthLoginScreen,
-    /// UI bukan layar login dan bukan signed-in: bersihkan state
-    /// login-screen lama supaya dialog tidak nyangkut.
-    AuthClear,
+    /// UI core signed_in (generation, email); email tidak di-log.
+    /// Event generasi lama dibuang (akar looping v0.4.7).
+    AuthSignedIn(u64, String),
+    AuthLoginScreen(u64),
+    AuthClear(u64),
     /// URL callback localhost ditempel user di account manager;
     /// diteruskan ke listener core lokal, tidak disimpan/di-log.
     AuthCallback(String),
@@ -122,7 +121,7 @@ enum UserEvent {
     AddGoogleAccount,
     OAuthDone(Result<oauth::OAuthAccount, String>),
     OAuthListening(u16),
-    AuthNoModel,
+    AuthNoModel(u64),
     RepairBinding,
     DeleteProfile(String),
     ImportProfiles(String),
@@ -473,7 +472,7 @@ fn real_home() -> Option<PathBuf> {
 fn account_cards(state: &HostState) -> Vec<profile::AccountCard> {
     let mut cards = profile::account_cards(
         &state.store,
-        &state.token_owner,
+        &state.current.slug,
         &state.data_dir,
         real_home().as_deref(),
     );
@@ -727,6 +726,9 @@ struct HostState {
     login_screen_seen: bool,
     /// Retry clear bila akun baru langsung signed-in lama.
     fresh_clear_retries: u8,
+    /// Email tujuan switch yang menunggu verifikasi UI; token_owner
+    /// baru berubah sesudah email UI sama persis.
+    pending_verify_email: String,
 }
 
 impl HostState {
@@ -868,9 +870,7 @@ impl HostState {
                 })
                 .unwrap_or_default()
         };
-        if !vault::snapshot_allowed(self.awaiting_login, &target_email, &self.signed_in_email)
-            && (self.awaiting_login || !self.signed_in_email.is_empty())
-        {
+        if !vault::snapshot_allowed(self.awaiting_login, &target_email, &self.signed_in_email) {
             host_log!(
                 "snapshot token akun {slug} dilewati: belum login baru terikat email yang sama"
             );
@@ -879,6 +879,23 @@ impl HostState {
         let Some(home) = real_home() else {
             return Err("Home user tidak diketahui (USERPROFILE kosong).".into());
         };
+        // Identitas store aktif wajib sama email signed-in UI;
+        // beda/kosong = tolak, vault tidak tercampur.
+        match credstore::read_active_grant(&home) {
+            Ok(Some(grant))
+                if !grant.email.is_empty()
+                    && grant.email.eq_ignore_ascii_case(&self.signed_in_email) => {}
+            Ok(_) => {
+                host_log!(
+                    "snapshot token akun {slug} dilewati: identitas store aktif tidak sama email UI"
+                );
+                return Ok(false);
+            }
+            Err(e) => {
+                host_log!("snapshot token akun {slug} dilewati: {e}");
+                return Ok(false);
+            }
+        }
         let Some(vault_file) = vault::vault_path(&self.data_dir, slug) else {
             return Err(format!("Slug akun tidak aman: {slug}"));
         };
@@ -923,87 +940,100 @@ impl HostState {
         Ok(saved)
     }
 
-    /// Token-swap ke akun current sebelum spawn core: snapshot token
-    /// akun sebelumnya, backup token aktif, injeksi vault tujuan
-    /// (atau kosongkan token buat layar login akun baru).
+    /// Transaksi switch satu jalur (laporan riset): core lama sudah
+    /// dimatikan pemanggil + ditunggu exit, snapshot akun lama hanya
+    /// bila email UI terikat, refresh grant tujuan, tulis SEMUA
+    /// store format benar (anti write-back karena sesudah kill),
+    /// spawn sekali oleh pemanggil, verifikasi email UI sesudahnya.
+    /// token_owner TIDAK berubah di sini; baru sesudah UI terbukti.
     fn prepare_token_for_current(&mut self) -> Result<(), String> {
         let home = real_home()
             .ok_or_else(|| "Home user tidak diketahui (USERPROFILE kosong).".to_string())?;
-        // Migrasi token home terisolasi lama -> vault (folder lama
-        // tidak dihapus).
         let slugs: Vec<String> = self.store.profiles.iter().map(|p| p.slug.clone()).collect();
-        let target_for_migration = self.current.slug.clone();
+        let target = self.current.slug.clone();
         for slug in vault::migrate_legacy_profiles_except(
             &self.data_dir,
             &slugs,
-            &target_for_migration,
+            &target,
             vault::dpapi_encrypt,
         ) {
             host_log!("migrasi token profil lama {slug} -> vault (folder lama tidak dihapus)");
         }
-        let previous = self.token_owner.clone();
-        let target = self.current.slug.clone();
-        host_log!("urutan switch/tambah akun: target={target} previous={previous}");
-        if previous != target && self.store.find(&previous).is_some() {
-            if self.ui_signed_in && !self.awaiting_login {
-                if self.snapshot_active_token(&previous)? {
-                    host_log!("token akun lama {previous} di-snapshot ke vault sebelum switch");
+        // Adopsi vault yatim warisan bug slug import untuk akun ini.
+        if let Some(email) = (!self.current.email.is_empty()).then(|| self.current.email.clone()) {
+            for orphan in [
+                profile::slugify(email.split('@').next().unwrap_or("")),
+                profile::slugify(&email),
+            ] {
+                if vault::adopt_orphan_vault(&self.data_dir, &orphan, &target) {
+                    host_log!("vault yatim slug {orphan} diadopsi ke akun {target}");
                 }
-            } else {
-                host_log!("snapshot akun lama {previous} dilewati: UI belum signed-in terikat");
             }
         }
-        // Backup hanya token akun lama yang signed-in terikat;
-        // residu sesi lama akun baru tidak boleh jadi rollback.
-        if previous != target
-            && self.store.find(&previous).is_some()
-            && self.ui_signed_in
-            && !self.awaiting_login
-        {
+        let previous = self.token_owner.clone();
+        host_log!("urutan switch: target={target} previous-terverifikasi={previous}");
+        if previous != target && self.store.find(&previous).is_some() && self.ui_signed_in {
+            if self.snapshot_active_token(&previous)? {
+                host_log!("token akun lama {previous} di-snapshot ke vault sebelum switch");
+            }
             let backup = vault::backup_path(&self.data_dir);
-            let _ = vault::snapshot_best_token(
-                &home,
-                &backup,
-                vault::dpapi_encrypt,
-                vault::dpapi_decrypt,
-            );
+            if let Some(vault_file) = vault::vault_path(&self.data_dir, &previous) {
+                if let Ok(account) = vault::load_account_vault(&vault_file, vault::dpapi_decrypt) {
+                    let _ = vault::save_account_vault(&backup, &account, vault::dpapi_encrypt);
+                }
+            }
         }
         if vault::vault_exists(&self.data_dir, &target) {
-            if previous == target && vault::active_token_exists(&home) {
-                // Akun sama: token aktif mungkin hasil rotasi core,
-                // refresh vault-nya, jangan injeksi versi lama.
-                let _ = self.snapshot_active_token(&target);
-            } else {
-                let report = vault::clear_active_tokens_report(&home)?;
-                host_log!(
-                    "kandidat token dihapus sebelum injeksi {}: {} (sudah hilang {}, sisa {})",
-                    target,
-                    if report.removed.is_empty() {
-                        "(tidak ada)".into()
-                    } else {
-                        report.removed.join(", ")
-                    },
-                    report.already_missing,
-                    report.remaining.len()
-                );
-                let primary = home.join(".gemini").join("jetski-standalone-oauth-token");
-                let vault_file = vault::vault_path(&self.data_dir, &target)
-                    .ok_or_else(|| format!("Slug akun tidak aman: {target}"))?;
-                vault::inject_vault(&vault_file, &primary, vault::dpapi_decrypt)?;
-                host_log!("token akun {target} diinjeksi dari vault; core di-restart");
+            let vault_file = vault::vault_path(&self.data_dir, &target)
+                .ok_or_else(|| format!("Slug akun tidak aman: {target}"))?;
+            let account = vault::load_account_vault(&vault_file, vault::dpapi_decrypt)?;
+            let mut grant = account.to_grant().ok_or_else(|| {
+                format!(
+                    "Vault akun {target} tidak punya refresh_token; login resmi akun itu lalu simpan ulang, atau import JSON valid."
+                )
+            })?;
+            if grant.email.is_empty() {
+                grant.email = self.current.email.clone();
             }
+            if grant.email.is_empty() {
+                return Err(format!(
+                    "Vault akun {target} tidak terikat email; import ulang JSON email+refresh_token yang valid."
+                ));
+            }
+            // Refresh dulu: access segar, email terverifikasi userinfo.
+            let fresh =
+                oauth::refresh_grant(&self.google_client_id, &self.google_client_secret, &grant)?;
+            // Simpan grant segar (refresh bisa berotasi) ke vault.
+            let mut saved = vault::AccountVault::from_grant(&fresh);
+            if saved.project_id.is_empty() {
+                saved.project_id = account.project_id.clone();
+            }
+            vault::save_account_vault(&vault_file, &saved, vault::dpapi_encrypt)?;
+            let report = credstore::apply_grant(&home, &self.data_dir, &fresh, &self.ide_version)?;
+            host_log!(
+                "switch {target}: store ditulis [{}], backup [{}]{}",
+                report.written.join(", "),
+                report.backed_up.join(", "),
+                if report.warnings.is_empty() {
+                    String::new()
+                } else {
+                    format!("; peringatan [{}]", report.warnings.join("; "))
+                }
+            );
             self.awaiting_login = false;
-            self.bound_email = vault::vault_path(&self.data_dir, &target)
-                .and_then(|path| vault::load_account_vault(&path, vault::dpapi_decrypt).ok())
-                .map(|account| account.email)
-                .filter(|email| !email.is_empty())
-                .unwrap_or_else(|| self.current.email.clone());
+            self.bound_email = fresh.email.clone();
+            self.pending_verify_email = fresh.email.clone();
+            self.current.email = fresh.email.clone();
+            self.store.set_email(&target, &fresh.email);
+            self.save_store();
         } else if previous != target || self.awaiting_login {
-            // Akun baru / switch tanpa vault: hapus SEMUA kandidat,
-            // verifikasi hilang, wajib layar login Welcome to Rustivity.
+            // Akun baru tanpa vault: bersihkan semua store kredensial
+            // + sesi, wajib layar login resmi lalu snapshot ke vault.
+            let clear = credstore::clear_credential_stores(&home, &self.data_dir)?;
             let report = vault::deep_clear_session(&home, &self.data_dir.clone())?;
             host_log!(
-                "tambah/switch akun tanpa vault {target}: token dihapus [{}], file sesi dibackup [{}], kunci auth storage dihapus [{}], credential manager [{}]; spawn core wajib layar login",
+                "tambah/switch akun tanpa vault {target}: kredensial [{}], token dihapus [{}], file sesi dibackup [{}], kunci auth storage [{}], credential manager [{}]; spawn core wajib layar login",
+                clear.written.join(", "),
                 report.removed.join(", "),
                 report.backed_up.join(", "),
                 report.purged_storage_keys.join(", "),
@@ -1011,14 +1041,16 @@ impl HostState {
             );
             self.awaiting_login = true;
             self.bound_email.clear();
+            self.pending_verify_email.clear();
             self.current.email.clear();
             self.store.set_email(&target, "");
             self.save_store();
         } else {
-            // Start pertama akun lama: jangan snapshot sebelum UI
-            // signed-in membuktikan email terikat akun ini.
+            // Start pertama akun lama tanpa vault: jangan utak-atik
+            // store; snapshot menunggu signed-in UI terikat email.
             self.awaiting_login = false;
             self.bound_email = self.current.email.clone();
+            self.pending_verify_email = self.current.email.clone();
             host_log!("start akun {target} tanpa vault; snapshot menunggu signed-in UI");
         }
         self.ui_signed_in = false;
@@ -1031,7 +1063,6 @@ impl HostState {
             } else {
                 None
             };
-        self.token_owner = target;
         Ok(())
     }
 
@@ -1175,6 +1206,12 @@ fn forward_auth_callback(raw: &str) -> Result<u16, String> {
 /// Loop guard switch: maksimal 1 restart otomatis.
 fn switch_restart_allowed(restarts: u8) -> bool {
     restarts < 1
+}
+
+/// Event auth hanya berlaku untuk generation core yang sedang jalan;
+/// signed-in generasi lama tidak boleh mereset loop guard.
+fn auth_event_current(event_generation: u64, current_generation: u64) -> bool {
+    event_generation == current_generation && event_generation != 0
 }
 
 fn main() {
@@ -1356,6 +1393,7 @@ fn main() {
         awaiting_login: false,
         login_screen_seen: false,
         fresh_clear_retries: 0,
+        pending_verify_email: String::new(),
     };
     if state.discord_rpc && !state.discord_client_id.trim().is_empty() {
         state.discord = Some(discord::start(
@@ -1452,8 +1490,30 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::AddGoogleAccount);
             } else if body == "profile:repair-binding" {
                 let _ = ipc_proxy.send_event(UserEvent::RepairBinding);
-            } else if body == "auth:no-model" {
-                let _ = ipc_proxy.send_event(UserEvent::AuthNoModel);
+            } else if let Some(url) = body.strip_prefix("auth:callback:") {
+                // URL callback berisi state/code: jangan pernah di-log.
+                let _ = ipc_proxy.send_event(UserEvent::AuthCallback(percent_decode(url)));
+            } else if let Some(rest) = body.strip_prefix("auth:") {
+                // auth:<generation>:signed-in:<email> / login-screen /
+                // clear / no-model. Generation guard anti event basi.
+                let mut parts = rest.splitn(3, ':');
+                let generation: u64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                match (parts.next(), parts.next()) {
+                    (Some("signed-in"), Some(email)) => {
+                        let _ = ipc_proxy
+                            .send_event(UserEvent::AuthSignedIn(generation, percent_decode(email)));
+                    }
+                    (Some("login-screen"), _) => {
+                        let _ = ipc_proxy.send_event(UserEvent::AuthLoginScreen(generation));
+                    }
+                    (Some("clear"), _) => {
+                        let _ = ipc_proxy.send_event(UserEvent::AuthClear(generation));
+                    }
+                    (Some("no-model"), _) => {
+                        let _ = ipc_proxy.send_event(UserEvent::AuthNoModel(generation));
+                    }
+                    _ => {}
+                }
             } else if let Some(name) = body.strip_prefix("profile:add:") {
                 let name = percent_decode(name);
                 host_log!("ipc profile:add nama={name:?}");
@@ -1475,20 +1535,10 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::ToggleDiscordRpc);
             } else if let Some(name) = body.strip_prefix("rpc:project:") {
                 let _ = ipc_proxy.send_event(UserEvent::RpcProject(percent_decode(name)));
-            } else if let Some(email) = body.strip_prefix("auth:signed-in:") {
-                // Email tidak dicatat ke log.
-                let _ = ipc_proxy.send_event(UserEvent::AuthSignedIn(percent_decode(email)));
-            } else if body == "auth:login-screen" {
-                let _ = ipc_proxy.send_event(UserEvent::AuthLoginScreen);
-            } else if body == "auth:clear" {
-                let _ = ipc_proxy.send_event(UserEvent::AuthClear);
             } else if body == "projects:recover" {
                 let _ = ipc_proxy.send_event(UserEvent::RecoverProjects);
             } else if body == "session:deep-clear" {
                 let _ = ipc_proxy.send_event(UserEvent::DeepClearSession);
-            } else if let Some(url) = body.strip_prefix("auth:callback:") {
-                // URL callback berisi state/code: jangan pernah di-log.
-                let _ = ipc_proxy.send_event(UserEvent::AuthCallback(percent_decode(url)));
             } else if let Some(name) = body.strip_prefix("rpc:model:") {
                 let _ = ipc_proxy.send_event(UserEvent::RpcModel(percent_decode(name)));
             } else if body == "update:now" {
@@ -1703,8 +1753,21 @@ fn main() {
                 state.generation += 1;
                 let generation = state.generation;
                 if let Some(core_path) = state.core_path.clone() {
+                    // Splash dulu: refresh grant tujuan bisa makan
+                    // waktu jaringan, user harus lihat progres.
+                    let needs_login = login_status_of(&state, &state.current.slug)
+                        == profile::LoginStatus::NotLoggedIn;
+                    let _ = webview.load_html(&splash::switching_html(
+                        &state.current.name,
+                        needs_login,
+                    ));
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__agyHostGeneration = {}",
+                        generation
+                    ));
                     if let Err(e) = state.prepare_token_for_current() {
                         host_log!("token-swap gagal: {e}");
+                        state.pending_verify_email.clear();
                         let _ = webview.load_html(&splash::picker_html(
                             &account_cards(&state),
                             Some(&format!("Gagal pindah akun: {e}")),
@@ -1712,14 +1775,6 @@ fn main() {
                         return;
                     }
                     state.refresh_conflict_warning();
-                    // Splash pindah akun satu klik: nama tujuan +
-                    // petunjuk login bila profil tujuan belum login.
-                    let needs_login = login_status_of(&state, &state.current.slug)
-                        == profile::LoginStatus::NotLoggedIn;
-                    let _ = webview.load_html(&splash::switching_html(
-                        &state.current.name,
-                        needs_login,
-                    ));
                     sync_tray_accounts(&state);
                     spawn_in_background(
                         proxy.clone(),
@@ -1864,6 +1919,20 @@ fn main() {
                 if let Err(e) = webview.load_url(&url) {
                     host_log!("gagal navigasi ke UI core: {e}");
                 }
+                let _ = webview.evaluate_script(&format!(
+                    "window.__agyHostGeneration = {}",
+                    generation
+                ));
+                for delay_ms in [700_u64, 2000] {
+                    let gen_proxy = proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                        let _ = gen_proxy.send_event(UserEvent::StorageInject(
+                            generation,
+                            format!("window.__agyHostGeneration = {}", generation),
+                        ));
+                    });
+                }
                 // Zoom tersimpan diterapkan lagi sesudah navigasi
                 // (switch akun / spawn ulang tidak mereset zoom).
                 let _ = webview.zoom(state.zoom_percent as f64 / 100.0);
@@ -1969,23 +2038,40 @@ fn main() {
                     // dan akun sebelumnya bila spawn sesudah switch gagal.
                     if let Some(previous) = state.pending_rollback.take() {
                         if let Some(home) = real_home() {
-                            let primary = home
-                                .join(".gemini")
-                                .join("jetski-standalone-oauth-token");
-                            match vault::inject_vault(
+                            let rollback = vault::load_account_vault(
                                 &vault::backup_path(&state.data_dir),
-                                &primary,
                                 vault::dpapi_decrypt,
-                            ) {
-                                Ok(()) => {
-                                    host_log!("rollback token ke akun {previous} sesudah spawn gagal");
+                            )
+                            .and_then(|account| {
+                                account
+                                    .to_grant()
+                                    .ok_or_else(|| "backup grant kosong".to_string())
+                            })
+                            .and_then(|grant| {
+                                oauth::refresh_grant(
+                                    &state.google_client_id,
+                                    &state.google_client_secret,
+                                    &grant,
+                                )
+                            })
+                            .and_then(|grant| {
+                                credstore::apply_grant(
+                                    &home,
+                                    &state.data_dir,
+                                    &grant,
+                                    &state.ide_version,
+                                )
+                            });
+                            match rollback {
+                                Ok(_) => {
+                                    host_log!("rollback kredensial ke akun {previous} sesudah spawn gagal");
                                     if let Some(profile) = state.store.find(&previous) {
                                         state.current = profile;
                                     }
                                     state.token_owner = previous;
                                 }
                                 Err(e) => {
-                                    host_log!("PERINGATAN: rollback token gagal: {e}")
+                                    host_log!("PERINGATAN: rollback kredensial gagal: {e}")
                                 }
                             }
                         }
@@ -2044,10 +2130,20 @@ fn main() {
                         login_status_of(&state, &profile.slug).label()
                     );
                     if slug == state.current.slug && state.running.is_some() {
-                        host_log!("profil tujuan sudah aktif dan core jalan; tidak restart");
-                        show_window!();
-                        return;
+                        let identity_ok = state.ui_signed_in
+                            && !state.bound_email.is_empty()
+                            && state.signed_in_email.eq_ignore_ascii_case(&state.bound_email);
+                        if identity_ok {
+                            host_log!("profil tujuan sudah aktif, identitas UI cocok; tidak restart");
+                            show_window!();
+                            return;
+                        }
+                        host_log!("klik akun aktif tapi identitas UI belum cocok; paksa injeksi ulang sekali");
                     }
+                    // Switch manual baru: loop guard mulai bersih di
+                    // sini, BUKAN direset event signed-in.
+                    state.switch_restarts = 0;
+                    state.fresh_clear_retries = 0;
                     if !confirm_leave_login(&state, &slug) {
                         host_log!("switch dibatalkan user (login belum selesai)");
                         return;
@@ -2071,6 +2167,7 @@ fn main() {
                 Ok(profile) => {
                     host_log!("urutan tambah akun: profil baru dibuat {} [{}], badge Belum login sampai login baru", profile.name, profile.slug);
                     state.fresh_clear_retries = 0;
+                    state.switch_restarts = 0;
                     state.save_store();
                     if !confirm_leave_login(&state, &profile.slug) {
                         host_log!("tambah akun dibuat tapi switch dibatalkan user");
@@ -2103,8 +2200,15 @@ fn main() {
                     win::message_box_info("Rustivity — tambah akun Google", "Login Google sedang berjalan di browser. Selesaikan atau tunggu timeout 5 menit.");
                     return;
                 }
+                if !win::confirm_box(
+                    "Rustivity — OAuth host EKSPERIMENTAL BERISIKO",
+                    "Jalur utama tambah akun yang lebih aman: login resmi di core (Tambah akun manual) lalu token tersimpan ke vault, atau import JSON tervalidasi.\n\nOAuth host ini memakai client Antigravity dari Rustivity; consent screen bilang Antigravity tapi penerima token Rustivity. Risiko anti-abuse/ToS sedang-tinggi.\n\nTetap lanjut OAuth host eksperimental?",
+                ) {
+                    host_log!("OAuth host eksperimental dibatalkan user sesudah peringatan risiko");
+                    return;
+                }
                 state.oauth_running = true;
-                host_log!("tambah akun Google OAuth host dimulai (browser default, listener lokal host)");
+                host_log!("OAuth host eksperimental dimulai atas konfirmasi user");
                 let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some("Browser Google dibuka. Login akun yang mau ditambah, lalu balik ke Rustivity. UI Antigravity tidak perlu dibuka.")));
                 let oauth_proxy = proxy.clone();
                 let client_id = state.google_client_id.clone();
@@ -2125,23 +2229,15 @@ fn main() {
                 state.oauth_running = false;
                 match result {
                     Ok(account) => {
-                        // Buat/update profil dari email, simpan vault DPAPI.
-                        let existing = state.store.profiles.iter().find(|p| p.email.eq_ignore_ascii_case(&account.email)).cloned();
-                        let profile = match existing {
-                            Some(p) => p,
-                            None => {
-                                let base = account.email.split('@').next().unwrap_or("akun-google");
-                                match state.store.add(base) {
-                                    Ok(mut p) => { p.email = account.email.clone(); state.store.set_email(&p.slug, &account.email); p }
-                                    Err(e) => {
-                                        let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some(&format!("Login Google berhasil tapi profil gagal dibuat: {e}"))));
-                                        return;
-                                    }
-                                }
+                        let profile = match state.store.ensure_account(&account.email, "") {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some(&format!("Login Google berhasil tapi profil gagal dibuat: {e}"))));
+                                return;
                             }
                         };
                         let vault_file = vault::vault_path(&state.data_dir, &profile.slug);
-                        let saved = vault_file.as_ref().map(|path| vault::save_account_vault(path, &vault::AccountVault { email: account.email.clone(), refresh_token: account.refresh_token.clone(), core_token_b64: String::new() }, vault::dpapi_encrypt));
+                        let saved = vault_file.as_ref().map(|path| vault::save_account_vault(path, &vault::AccountVault { email: account.email.clone(), refresh_token: account.refresh_token.clone(), access_token: account.access_token.clone(), id_token: account.id_token.clone(), expiry_epoch: account.expiry_epoch, ..Default::default() }, vault::dpapi_encrypt));
                         match saved {
                             Some(Ok(())) => {
                                 state.store.set_email(&profile.slug, &account.email);
@@ -2161,10 +2257,12 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::AuthNoModel) => {
-                // Loop guard: UI masuk tapi No Model Selected =
-                // belum siap. Maksimal 1 restart otomatis per switch,
-                // sesudah itu account manager + error jelas.
+            Event::UserEvent(UserEvent::AuthNoModel(generation)) => {
+                if !auth_event_current(generation, state.generation) {
+                    return;
+                }
+                // Loop guard: maksimal 1 restart otomatis per switch
+                // manual, sesudah itu account manager + error jelas.
                 if state.no_model_reported_generation == state.generation {
                     return;
                 }
@@ -2189,13 +2287,9 @@ fn main() {
                     return;
                 }
                 let email = state.signed_in_email.clone();
-                let target = state.store.profiles.iter().find(|p| p.email.eq_ignore_ascii_case(&email)).cloned();
-                let target = match target {
-                    Some(p) => p,
-                    None => match state.store.add(email.split('@').next().unwrap_or("akun")) {
-                        Ok(mut p) => { p.email = email.clone(); state.store.set_email(&p.slug, &email); p }
-                        Err(e) => { win::message_box("Rustivity — perbaiki binding", &e); return; }
-                    },
+                let target = match state.store.ensure_account(&email, "") {
+                    Ok(p) => p,
+                    Err(e) => { win::message_box("Rustivity — perbaiki binding", &e); return; }
                 };
                 // Snapshot langsung ke vault target (bound_email
                 // sementara diset email UI supaya guard lolos).
@@ -2206,6 +2300,7 @@ fn main() {
                 state.bound_email = saved_bound;
                 match result {
                     Ok(true) => {
+                        state.token_owner = slug.clone();
                         state.save_store();
                         sync_tray_accounts(&state);
                         win::message_box_info("Rustivity — binding diperbaiki", "Token aktif tersimpan ke akun yang emailnya sama dengan UI. Vault akun lain tidak ditimpa.");
@@ -2242,22 +2337,18 @@ fn main() {
                             // Export selalu plaintext Tools: bila
                             // refresh_token belum terparse, ekstrak
                             // dari byte token core di vault lokal.
-                            let refresh = if !account.refresh_token.is_empty() {
-                                account.refresh_token.clone()
-                            } else {
-                                account
-                                    .core_token_bytes()
-                                    .ok()
-                                    .and_then(|b| vault::extract_refresh_token(&b))
-                                    .unwrap_or_default()
-                            };
+                            let refresh = account
+                                .to_grant()
+                                .map(|g| g.refresh_token)
+                                .filter(|r| !r.is_empty())
+                                .unwrap_or_else(|| account.refresh_token.clone());
                             if refresh.is_empty() {
                                 missing_refresh.push(prof.name.clone());
                             } else {
                                 accounts.push(vault::AccountVault {
                                     email,
                                     refresh_token: refresh,
-                                    core_token_b64: String::new(),
+                                    ..Default::default()
                                 });
                             }
                         }
@@ -2365,26 +2456,18 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::ImportProfiles(raw)) => {
-                // Import JSON Antigravity Tools dari file: array
-                // {email, refresh_token}. Nilai token tidak dicatat.
+                // Import tervalidasi pola Manager: parser terstruktur,
+                // refresh wajib 1//, tiap akun di-refresh + userinfo
+                // email asli, dedup email, slug satu sumber. Akun
+                // invalid dilaporkan gagal, bukan terimport bohong.
                 let mut accounts = vault::parse_import_json(&raw);
-                // Import lama {email, dpapi_b64} tetap didukung:
-                // blob hanya bisa dibuka user Windows yang sama.
                 for (email, blob) in vault::parse_import_dpapi_json(&raw) {
                     if let Ok(plain) = vault::dpapi_decrypt(&blob) {
                         let mut account = vault::AccountVault::from_plain(&plain);
                         if account.email.is_empty() {
                             account.email = email;
                         }
-                        if account.refresh_token.is_empty() {
-                            if let Ok(bytes) = account.core_token_bytes() {
-                                account.refresh_token =
-                                    vault::extract_refresh_token(&bytes).unwrap_or_default();
-                            }
-                        }
-                        if !account.refresh_token.is_empty()
-                            || !account.core_token_b64.is_empty()
-                        {
+                        if account.to_grant().is_some() {
                             accounts.push(account);
                         }
                     }
@@ -2392,59 +2475,77 @@ fn main() {
                 if accounts.is_empty() {
                     let _ = webview.load_html(&splash::picker_html(
                         &account_cards(&state),
-                        Some("File import tidak berisi akun valid (butuh email + refresh_token, atau format lama email + dpapi_b64 dari user Windows yang sama)."),
+                        Some("File import tidak berisi akun valid (butuh email + refresh_token berawalan 1//, format Rustivity/Tools/Manager/9router)."),
                     ));
                     return;
                 }
                 let mut imported = 0;
+                let mut failures: Vec<String> = Vec::new();
                 for account in accounts {
-                    let slug = profile::slugify(
-                        account.email.split('@').next().unwrap_or("akun-import"),
-                    );
-                    let slug = if slug.is_empty() || slug == profile::DEFAULT_SLUG {
-                        format!("akun-import-{}", imported + 1)
-                    } else {
-                        slug
-                    };
-                    if state.store.find(&slug).is_none() {
-                        let name = if account.email.is_empty() {
-                            slug.clone()
-                        } else {
-                            account.email.clone()
-                        };
-                        if state.store.add(&name).is_err() {
+                    let validated = match oauth::validate_import_account(
+                        &state.google_client_id,
+                        &state.google_client_secret,
+                        &account,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            failures.push(e);
                             continue;
                         }
-                        // add() slugify nama; pakai slug hasil add.
+                    };
+                    let profile = match state.store.ensure_account(&validated.email, "") {
+                        Ok(p) => p,
+                        Err(e) => {
+                            failures.push(e);
+                            continue;
+                        }
+                    };
+                    // Adopsi/hapus vault yatim slug lama akun ini.
+                    for orphan in [
+                        profile::slugify(validated.email.split('@').next().unwrap_or("")),
+                        profile::slugify(&validated.email),
+                    ] {
+                        let _ = vault::adopt_orphan_vault(
+                            &state.data_dir,
+                            &orphan,
+                            &profile.slug,
+                        );
                     }
-                    let target = state
-                        .store
-                        .all_profiles()
-                        .into_iter()
-                        .find(|p| p.email == account.email && !account.email.is_empty())
-                        .map(|p| p.slug)
-                        .unwrap_or(slug);
-                    if let Some(vault_file) = vault::vault_path(&state.data_dir, &target) {
-                        if vault::save_account_vault(
-                            &vault_file,
-                            &account,
-                            vault::dpapi_encrypt,
-                        )
-                        .is_ok()
-                        {
-                            state.store.set_email(&target, &account.email);
+                    let Some(vault_file) = vault::vault_path(&state.data_dir, &profile.slug)
+                    else {
+                        failures.push(format!("Slug akun tidak aman: {}", profile.slug));
+                        continue;
+                    };
+                    match vault::save_account_vault(
+                        &vault_file,
+                        &validated,
+                        vault::dpapi_encrypt,
+                    ) {
+                        Ok(()) => {
+                            state.store.set_email(&profile.slug, &validated.email);
                             imported += 1;
                         }
+                        Err(e) => failures.push(e),
                     }
                 }
                 state.save_store();
                 sync_tray_accounts(&state);
-                host_log!("import akun dari file: {imported} akun tersimpan ke vault");
+                host_log!(
+                    "import akun tervalidasi: {imported} tersimpan, {} gagal (nilai token tidak dicatat)",
+                    failures.len()
+                );
+                let notice = if failures.is_empty() {
+                    format!("{imported} akun terimport tervalidasi ke vault. Klik akunnya untuk switch (core di-restart sekali, project tetap sama).")
+                } else {
+                    format!(
+                        "{imported} akun terimport tervalidasi, {} gagal: {}",
+                        failures.len(),
+                        failures.join(" | ")
+                    )
+                };
                 let _ = webview.load_html(&splash::picker_html(
                     &account_cards(&state),
-                    Some(&format!(
-                        "{imported} akun terimport ke vault. Klik akunnya untuk switch (core di-restart)."
-                    )),
+                    Some(&notice),
                 ));
             }
             Event::UserEvent(UserEvent::ProvisionDownload) => {
@@ -2545,7 +2646,10 @@ fn main() {
             Event::UserEvent(UserEvent::ToggleDiscordRpc) => {
                 state.toggle_discord_rpc();
             }
-            Event::UserEvent(UserEvent::AuthSignedIn(email)) => {
+            Event::UserEvent(UserEvent::AuthSignedIn(generation, email)) => {
+                if !auth_event_current(generation, state.generation) {
+                    return;
+                }
                 if state.awaiting_login && !state.login_screen_seen {
                     // Akun baru langsung signed-in tanpa layar login =
                     // sesi/token lama bocor. Jangan tandai/snapshot;
@@ -2572,13 +2676,22 @@ fn main() {
                     && !email.is_empty()
                     && !state.bound_email.eq_ignore_ascii_case(&email)
                 {
+                    // Verifikasi switch gagal: berhenti di account
+                    // manager TANPA restart kedua. token_owner tetap
+                    // akun terverifikasi sebelumnya.
                     host_log!(
-                        "PERINGATAN: signed-in UI email tidak sama dengan email terikat akun {}; snapshot dilewati",
+                        "PERINGATAN: email UI beda dari email tujuan akun {}; switch berhenti tanpa restart kedua, snapshot ditolak",
                         state.current.slug
                     );
                     state.signed_in_email = email.clone();
                     state.ui_signed_in = true;
-                    host_log!("vault akun {} salah binding: email UI beda dari email terikat; snapshot ditolak, pakai Perbaiki binding di account manager", state.current.slug);
+                    state.pending_verify_email.clear();
+                    state.stop_core(&allowed);
+                    state.generation += 1;
+                    let _ = webview.load_html(&splash::picker_html(
+                        &account_cards(&state),
+                        Some("Switch berhenti: email yang tampil di UI beda dari email akun tujuan. Tidak ada restart kedua. Cek Perbaiki binding, atau import ulang JSON akun tujuan yang valid, lalu klik akunnya lagi."),
+                    ));
                     return;
                 }
                 if !state.ui_signed_in {
@@ -2588,7 +2701,15 @@ fn main() {
                 state.ui_login_screen = false;
                 state.awaiting_login = false;
                 state.fresh_clear_retries = 0;
-                state.switch_restarts = 0;
+                // switch_restarts TIDAK direset di sini: event
+                // signed-in generasi lama adalah akar looping.
+                if email.contains('@')
+                    && (state.pending_verify_email.is_empty()
+                        || state.pending_verify_email.eq_ignore_ascii_case(&email))
+                {
+                    state.token_owner = state.current.slug.clone();
+                    state.pending_verify_email.clear();
+                }
                 if email.contains('@') && email.len() <= 254 {
                     state.signed_in_email = email.clone();
                     // Email kartu hanya berubah bila login baru
@@ -2612,7 +2733,10 @@ fn main() {
                 let _ = state.snapshot_active_token(&state.current.slug.clone());
                 sync_tray_accounts(&state);
             }
-            Event::UserEvent(UserEvent::AuthLoginScreen) => {
+            Event::UserEvent(UserEvent::AuthLoginScreen(generation)) => {
+                if !auth_event_current(generation, state.generation) {
+                    return;
+                }
                 if !state.ui_login_screen {
                     host_log!("layar login UI core tampil (Welcome to Rustivity); core tidak dimatikan tanpa konfirmasi selama login");
                 }
@@ -2621,7 +2745,10 @@ fn main() {
                 state.ui_signed_in = false;
                 state.signed_in_email.clear();
             }
-            Event::UserEvent(UserEvent::AuthClear) => {
+            Event::UserEvent(UserEvent::AuthClear(generation)) => {
+                if !auth_event_current(generation, state.generation) {
+                    return;
+                }
                 if state.ui_login_screen {
                     host_log!("state layar login dibersihkan (UI bukan layar login lagi)");
                 }
@@ -2658,8 +2785,18 @@ fn main() {
                 ) {
                     state.stop_core(&allowed);
                     state.token_owner = String::new();
+                    state.pending_verify_email.clear();
                     state.fresh_clear_retries = 0;
+                    state.switch_restarts = 0;
                     if let Some(home) = real_home() {
+                        match credstore::clear_credential_stores(&home, &state.data_dir) {
+                            Ok(report) => host_log!(
+                                "deep clear kredensial: [{}], backup [{}]",
+                                report.written.join(", "),
+                                report.backed_up.join(", ")
+                            ),
+                            Err(e) => host_log!("deep clear kredensial gagal: {e}"),
+                        }
                         match vault::deep_clear_session(&home, &state.data_dir.clone()) {
                             Ok(report) => host_log!(
                                 "deep clear sesi manual: token [{}], backup [{}], kunci auth [{}], credential [{}]",
@@ -3188,6 +3325,11 @@ mod tests {
         assert!(switch_restart_allowed(0));
         assert!(!switch_restart_allowed(1));
         assert!(!switch_restart_allowed(2));
+        // Event generasi lama / belum ada generation dibuang.
+        assert!(auth_event_current(7, 7));
+        assert!(!auth_event_current(6, 7));
+        assert!(!auth_event_current(0, 7));
+        assert!(!auth_event_current(8, 7));
     }
 
     #[test]

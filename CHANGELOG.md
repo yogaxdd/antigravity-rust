@@ -1,5 +1,35 @@
 # Changelog AgyHost
 
+## v0.4.8 — 22 Des 2026 (ZIP TEST, belum rilis)
+
+- **Switch account satu transaksi sesuai laporan riset**: refresh
+  grant tujuan dulu (access segar + verifikasi email userinfo),
+  core lama dimatikan + ditunggu exit, tulis SEMUA store format
+  benar — Credential Manager `gemini:antigravity` + unified
+  2.40+ (+ marker), file jetski wrapper
+  `{token:{access_token,refresh_token,expiry},auth_method:consumer,id_token_email}`,
+  classic `antigravity-oauth-token` bila folder ada,
+  `oauth_creds.json`, `google_accounts.json`, `state.vscdb`
+  (backup `.vscdb.backup` + folder credential-backup), onboarding
+  `app_storage.json` — verifikasi baca-balik, spawn sekali,
+  verifikasi email UI tujuan; beda berhenti di account manager
+  tanpa restart kedua. Project/conversation/workspace sama,
+  tidak disentuh.
+- **Slug vault satu sumber dari email** (fix import slug mismatch
+  + adopsi vault yatim), import parser terstruktur
+  Rustivity/Tools/Manager/9router, refresh wajib `1//`, validasi
+  refresh+userinfo, dedup email; akun invalid dilaporkan gagal.
+- **Generation guard event auth**: event signed-in/no-model/login
+  generasi lama dibuang, loop guard hanya direset switch manual.
+- **Snapshot hanya store pasti** (keyring/jetski wrapper), email
+  kosong/beda ditolak, token_owner berubah sesudah identitas UI
+  terbukti, klik akun aktif identitas beda memaksa injeksi ulang.
+- **Add account utama** login resmi core lalu vault / import
+  tervalidasi; OAuth host ditandai eksperimental berisiko dengan
+  konfirmasi, bukan default.
+- ZIP test saja; publish hanya sesudah switch dua akun terbukti
+  di LOQ.
+
 ## v0.4.7 — 22 Des 2026
 
 - **Loop switch dihentikan**: switch/tambah akun maksimal 1 restart

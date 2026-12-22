@@ -473,12 +473,22 @@ dibackup ke `%LOCALAPPDATA%\AgyHost\session-backup\<epoch>` dan
 nama file-nya tercatat di log host. Vault token akun lama aman.
 
 
-## Tambah akun Google (v0.4.7)
+## Tambah akun & switch account (v0.4.8 test)
 
-Di account manager (Ctrl+Shift+A) klik **Tambah akun Google**:
-browser default membuka login Google, callback diterima listener
-lokal Rustivity, akun tersimpan ke vault DPAPI, switch tinggal klik
-akunnya. UI Antigravity tidak perlu dibuka untuk tambah akun.
+Jalur utama tambah akun: **Tambah akun manual** di account manager
+(Ctrl+Shift+A) masuk layar login resmi core, sesudah login token
+tersimpan ke vault DPAPI; atau **import JSON** Rustivity/Tools/
+Manager/9router yang divalidasi refresh+userinfo. Switch akun =
+refresh grant tujuan, core dimatikan, semua store kredensial
+(keyring legacy+unified, file jetski wrapper, oauth_creds,
+google_accounts, state.vscdb, onboarding app_storage) ditulis
+format benar dengan backup, core spawn sekali, email UI
+diverifikasi; project/conversation tetap sama.
+
+**OAuth host (eksperimental berisiko)** tetap ada di account
+manager dengan konfirmasi: consent screen bilang Antigravity tapi
+penerima token Rustivity, risiko anti-abuse/ToS sedang-tinggi.
+Bukan jalur default.
 
 Bila tukar code ke token ditolak Google soal client_secret, isi
 `google_client_secret` (dan opsional `google_client_id`) di

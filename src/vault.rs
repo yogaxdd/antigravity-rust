@@ -154,36 +154,39 @@ pub fn discover_token_candidates(real_home: &Path) -> Vec<TokenCandidate> {
     out
 }
 
-/// Snapshot kandidat token terbaik (mtime terbaru) ke vault,
-/// mempertahankan email/refresh_token vault lama bila file token
-/// baru tidak memuatnya. Mengembalikan (tersimpan, kandidat).
+/// Snapshot grant aktif dari store yang PASTI (keyring unified/
+/// legacy lalu file jetski persis), bukan file tokenish termuda.
+/// Identitas antar-store beda = Err. Email grant wajib sama dengan
+/// email terikat bila terikat diketahui; tidak ada pencampuran
+/// email/refresh vault lama ke grant baru.
 pub fn snapshot_best_token(
     real_home: &Path,
     vault_file: &Path,
     encrypt: CryptFn,
-    decrypt: CryptFn,
+    _decrypt: CryptFn,
 ) -> Result<(bool, Vec<TokenCandidate>), String> {
     let candidates = discover_token_candidates(real_home);
-    let Some(best) = candidates.first() else {
+    // File jetski persis dulu; keyring hanya fallback bila file
+    // tidak ada/bukan wrapper. Main sudah memverifikasi identitas
+    // antar-store sama email UI sebelum snapshot.
+    let jetski = real_home
+        .join(".gemini")
+        .join("jetski-standalone-oauth-token");
+    let grant = std::fs::read(&jetski)
+        .ok()
+        .and_then(|bytes| crate::credstore::parse_wrapper(&bytes))
+        .filter(|g| !g.refresh_token.is_empty())
+        .map(Some)
+        .unwrap_or_else(|| {
+            crate::credstore::read_active_grant(real_home)
+                .ok()
+                .flatten()
+        });
+    let Some(grant) = grant else {
         return Ok((false, candidates));
     };
-    let old = load_account_vault(vault_file, decrypt).unwrap_or_default();
-    if !snapshot_token_file(&best.path, vault_file, encrypt)? {
-        return Ok((false, candidates));
-    }
-    let mut account = load_account_vault(vault_file, decrypt)?;
-    let mut changed = false;
-    if account.email.is_empty() && !old.email.is_empty() {
-        account.email = old.email;
-        changed = true;
-    }
-    if account.refresh_token.is_empty() && !old.refresh_token.is_empty() {
-        account.refresh_token = old.refresh_token;
-        changed = true;
-    }
-    if changed {
-        save_account_vault(vault_file, &account, encrypt)?;
-    }
+    let account = AccountVault::from_grant(&grant);
+    save_account_vault(vault_file, &account, encrypt)?;
     Ok((true, candidates))
 }
 
@@ -214,11 +217,19 @@ pub fn snapshot_token_file(
     };
     // Ekstrak email/refresh_token bila file token core JSON;
     // byte utuh tetap disimpan sebagai fallback injeksi.
-    let text = String::from_utf8_lossy(&bytes);
-    let account = AccountVault {
-        email: extract_json_string(&text, "email").unwrap_or_default(),
-        refresh_token: extract_refresh_token(&bytes).unwrap_or_default(),
-        core_token_b64: b64_encode(&bytes),
+    let account = match crate::credstore::parse_wrapper(&bytes) {
+        Some(grant) => AccountVault::from_grant(&grant),
+        None => {
+            let text = String::from_utf8_lossy(&bytes);
+            AccountVault {
+                email: extract_json_string(&text, "id_token_email")
+                    .or_else(|| extract_json_string(&text, "email"))
+                    .unwrap_or_default(),
+                refresh_token: extract_refresh_token(&bytes).unwrap_or_default(),
+                core_token_b64: b64_encode(&bytes),
+                ..Default::default()
+            }
+        }
     };
     save_account_vault(vault_file, &account, encrypt)?;
     Ok(true)
@@ -812,11 +823,11 @@ mod tests {
 
     #[test]
     fn import_9router_antigravity_dummy() {
-        let raw = r#"[{"provider":"antigravity","accessToken":"dummy-access","refreshToken":"dummy-refresh-9router","expiresAt":123,"scope":"openid email","projectId":"aicode-consumers","email":"sembilan@example.com","name":"Sembilan","priority":1,"isActive":true}]"#;
+        let raw = r#"[{"provider":"antigravity","accessToken":"dummy-access","refreshToken":"1//dummy-refresh-9router","expiresAt":123,"scope":"openid email","projectId":"aicode-consumers","email":"sembilan@example.com","name":"Sembilan","priority":1,"isActive":true}]"#;
         let accounts = parse_import_json(raw);
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].email, "sembilan@example.com");
-        assert_eq!(accounts[0].refresh_token, "dummy-refresh-9router");
+        assert_eq!(accounts[0].refresh_token, "1//dummy-refresh-9router");
     }
 
     #[test]
@@ -837,12 +848,38 @@ mod tests {
         save_account_vault(&vault, &accounts[0], stub_encrypt).unwrap();
         let loaded = load_account_vault(&vault, stub_decrypt).unwrap();
         assert_eq!(loaded, accounts[0]);
-        let token = base.join("token");
-        inject_vault(&vault, &token, stub_decrypt).unwrap();
-        let written = std::fs::read_to_string(&token).unwrap();
-        assert!(written.contains("access_token") && written.contains("expiry"));
-        assert!(written.contains("refresh_token"));
+        // Refresh-only belum grant lengkap: core_token_bytes menolak
+        // format flat lama; switch wajib refresh dulu.
+        assert!(accounts[0].core_token_bytes().is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn import_structured_manager_9router_dedup_null() {
+        // Manager {accounts:[...]} + entitas token + null di tengah
+        // tidak menghentikan entri sesudahnya; dedup email terakhir
+        // menang; refresh bukan 1// ditolak.
+        let raw = r#"{"accounts":[
+          {"email":"satu@example.com","refresh_token":"1//dummy-satu-lama"},
+          {"email":"rusak@example.com","refresh_token":null},
+          {"email":"dua@example.com","token":{"refresh_token":"1//dummy-dua","access_token":"dummy-access-dua","expiry":"2030-01-01T00:00:00Z"}},
+          {"email":"SATU@example.com","refreshToken":"1//dummy-satu-baru","accessToken":"dummy-access","expiresAt":"2030-01-01T00:00:00.000Z","projectId":"aicode-consumers"},
+          {"email":"bukan@example.com","refresh_token":"bukan-token-google"}
+        ]}"#;
+        let accounts = parse_import_json(raw);
+        assert_eq!(accounts.len(), 2, "{accounts:?}");
+        let satu = accounts
+            .iter()
+            .find(|a| a.email.eq_ignore_ascii_case("satu@example.com"))
+            .unwrap();
+        assert_eq!(satu.refresh_token, "1//dummy-satu-baru");
+        assert_eq!(satu.project_id, "aicode-consumers");
+        assert!(satu.expiry_epoch > 0);
+        let dua = accounts
+            .iter()
+            .find(|a| a.email == "dua@example.com")
+            .unwrap();
+        assert_eq!(dua.access_token, "dummy-access-dua");
     }
 
     #[test]
@@ -863,10 +900,31 @@ mod tests {
         );
         assert!(!cands.iter().any(|c| c.path.ends_with("settings.json")));
         assert!(active_token_exists(&home));
+        // Snapshot hanya store pasti: file tokenish bersarang BUKAN
+        // sumber snapshot lagi (akar vault tercampur).
         let vault = base.join("data").join("akun.bin");
         let (saved, found) =
             snapshot_best_token(&home, &vault, stub_encrypt, stub_decrypt).unwrap();
-        assert!(saved && !found.is_empty());
+        assert!(!saved && !found.is_empty());
+        // File jetski persis wrapper = sumber snapshot.
+        let jetski = home.join(".gemini").join("jetski-standalone-oauth-token");
+        std::fs::write(
+            &jetski,
+            crate::credstore::wrapper_bytes(
+                &crate::credstore::Grant {
+                    email: "x@example.com".into(),
+                    access_token: "dummy-access".into(),
+                    refresh_token: "1//dummy".into(),
+                    id_token: None,
+                    expiry_epoch: 1_800_000_000,
+                    project_id: None,
+                },
+                true,
+            ),
+        )
+        .unwrap();
+        let (saved, _) = snapshot_best_token(&home, &vault, stub_encrypt, stub_decrypt).unwrap();
+        assert!(saved);
         assert_eq!(
             load_account_vault(&vault, stub_decrypt).unwrap().email,
             "x@example.com"
@@ -945,12 +1003,12 @@ mod tests {
             AccountVault {
                 email: "satu@example.com".into(),
                 refresh_token: "1//dummy".into(),
-                core_token_b64: String::new(),
+                ..Default::default()
             },
             AccountVault {
                 email: "dua@example.com".into(),
-                refresh_token: String::new(),
                 core_token_b64: b64_encode(b"core-byte"),
+                ..Default::default()
             },
         ];
         let json = export_tools_json(&accounts);
@@ -1081,17 +1139,19 @@ mod tests {
     }
 }
 
-/// Isi vault satu akun (terenkripsi DPAPI di disk).
-/// Format Antigravity Tools: email + refresh_token. `core_token`
-/// adalah byte file token core utuh (base64) sebagai fallback
-/// injeksi, karena format file token core tidak terdokumentasi;
-/// bila core_token kosong, switch menulis JSON
-/// {email, refresh_token} ke lokasi token core (best-effort).
+/// Isi vault satu akun (terenkripsi DPAPI di disk): grant lengkap
+/// email + access/refresh/id token + expiry + project, supaya
+/// switch bisa menulis wrapper format benar tanpa menebak.
+/// `core_token_b64` hanya fallback byte lama pra-grant.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountVault {
     pub email: String,
     pub refresh_token: String,
     pub core_token_b64: String,
+    pub access_token: String,
+    pub id_token: String,
+    pub expiry_epoch: i64,
+    pub project_id: String,
 }
 
 fn json_escape(raw: &str) -> String {
@@ -1206,52 +1266,139 @@ pub fn b64_decode(raw: &str) -> Option<Vec<u8>> {
 }
 
 impl AccountVault {
+    pub fn from_grant(grant: &crate::credstore::Grant) -> AccountVault {
+        AccountVault {
+            email: grant.email.clone(),
+            refresh_token: grant.refresh_token.clone(),
+            core_token_b64: String::new(),
+            access_token: grant.access_token.clone(),
+            id_token: grant.id_token.clone().unwrap_or_default(),
+            expiry_epoch: grant.expiry_epoch,
+            project_id: grant.project_id.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Grant dari vault: field grant langsung, atau parse wrapper
+    /// lama di core_token_b64. Email vault menang bila grant lama
+    /// tidak memuat email; refresh vault menang bila beda (import).
+    pub fn to_grant(&self) -> Option<crate::credstore::Grant> {
+        let mut grant = if !self.core_token_b64.is_empty() {
+            b64_decode(&self.core_token_b64)
+                .and_then(|bytes| crate::credstore::parse_wrapper(&bytes))
+                .unwrap_or(crate::credstore::Grant {
+                    email: String::new(),
+                    access_token: String::new(),
+                    refresh_token: String::new(),
+                    id_token: None,
+                    expiry_epoch: 0,
+                    project_id: None,
+                })
+        } else {
+            crate::credstore::Grant {
+                email: String::new(),
+                access_token: String::new(),
+                refresh_token: String::new(),
+                id_token: None,
+                expiry_epoch: 0,
+                project_id: None,
+            }
+        };
+        if !self.email.is_empty() {
+            grant.email = self.email.clone();
+        }
+        if !self.refresh_token.is_empty() && grant.refresh_token != self.refresh_token {
+            // Refresh hasil import/rotasi adalah sumber kebenaran;
+            // access lama pasangan refresh lama tidak boleh dicampur.
+            grant.refresh_token = self.refresh_token.clone();
+            grant.access_token.clear();
+            grant.id_token = None;
+            grant.expiry_epoch = 0;
+        }
+        if !self.access_token.is_empty() {
+            grant.access_token = self.access_token.clone();
+        }
+        if !self.id_token.is_empty() {
+            grant.id_token = Some(self.id_token.clone());
+        }
+        if self.expiry_epoch > 0 {
+            grant.expiry_epoch = self.expiry_epoch;
+        }
+        if !self.project_id.is_empty() {
+            grant.project_id = Some(self.project_id.clone());
+        }
+        if grant.refresh_token.is_empty() {
+            None
+        } else {
+            Some(grant)
+        }
+    }
+
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"rustivity_vault\":1,\"email\":\"{}\",\"refresh_token\":\"{}\",\"core_token_b64\":\"{}\"}}",
+            "{{\"rustivity_vault\":2,\"email\":\"{}\",\"refresh_token\":\"{}\",\"core_token_b64\":\"{}\",\"access_token\":\"{}\",\"id_token\":\"{}\",\"expiry_epoch\":{},\"project_id\":\"{}\"}}",
             json_escape(&self.email),
             json_escape(&self.refresh_token),
-            json_escape(&self.core_token_b64)
+            json_escape(&self.core_token_b64),
+            json_escape(&self.access_token),
+            json_escape(&self.id_token),
+            self.expiry_epoch,
+            json_escape(&self.project_id)
         )
     }
 
     /// Parse isi vault terdekripsi. Vault lama (byte token core
-    /// mentah, pra format email) dikenali sebagai core_token saja.
+    /// mentah) dikenali sebagai core_token saja.
     pub fn from_plain(plain: &[u8]) -> AccountVault {
         if let Ok(text) = std::str::from_utf8(plain) {
             if text.contains("\"rustivity_vault\"") {
+                let expiry_epoch = extract_json_string(text, "expiry_epoch")
+                    .and_then(|v| v.parse().ok())
+                    .or_else(|| {
+                        // Angka mentah: cari pola "expiry_epoch":123
+                        let at = text.find("\"expiry_epoch\"")?;
+                        let rest = text[at + 14..].trim_start().strip_prefix(':')?.trim_start();
+                        let digits: String = rest
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit() || *c == '-')
+                            .collect();
+                        digits.parse().ok()
+                    })
+                    .unwrap_or(0);
                 return AccountVault {
                     email: extract_json_string(text, "email").unwrap_or_default(),
                     refresh_token: extract_json_string(text, "refresh_token").unwrap_or_default(),
                     core_token_b64: extract_json_string(text, "core_token_b64").unwrap_or_default(),
+                    access_token: extract_json_string(text, "access_token").unwrap_or_default(),
+                    id_token: extract_json_string(text, "id_token").unwrap_or_default(),
+                    expiry_epoch,
+                    project_id: extract_json_string(text, "project_id").unwrap_or_default(),
                 };
             }
         }
         AccountVault {
-            email: String::new(),
-            refresh_token: String::new(),
             core_token_b64: b64_encode(plain),
+            ..Default::default()
         }
     }
 
-    /// Byte yang ditulis ke lokasi token core saat switch.
+    /// Byte wrapper jetski format benar. Switch utama TIDAK memakai
+    /// ini langsung: grant di-refresh dulu lalu credstore menulis
+    /// semua store. Ini fallback rollback/export saja.
     pub fn core_token_bytes(&self) -> Result<Vec<u8>, String> {
+        if let Some(grant) = self.to_grant() {
+            if !grant.access_token.is_empty() && grant.expiry_epoch > 0 {
+                return Ok(crate::credstore::wrapper_bytes(&grant, true));
+            }
+        }
         if !self.core_token_b64.is_empty() {
             return b64_decode(&self.core_token_b64)
                 .filter(|b| !b.is_empty())
                 .ok_or_else(|| "core_token di vault rusak.".to_string());
         }
-        if self.refresh_token.is_empty() {
-            return Err("Vault tidak punya refresh_token maupun token core.".into());
-        }
-        // Format oauth2.Token Go yang ditulis core ke
-        // jetski-standalone-oauth-token: access_token kosong +
-        // expiry lampau memaksa core refresh dari refresh_token.
-        Ok(format!(
-            "{{\"access_token\":\"\",\"token_type\":\"Bearer\",\"refresh_token\":\"{}\",\"expiry\":\"2000-01-01T00:00:00Z\"}}",
-            json_escape(&self.refresh_token)
+        Err(
+            "Vault belum punya grant lengkap (access token segar); refresh dulu sebelum switch."
+                .into(),
         )
-        .into_bytes())
     }
 }
 
@@ -1273,61 +1420,144 @@ pub fn load_account_vault(vault_file: &Path, decrypt: CryptFn) -> Result<Account
     Ok(AccountVault::from_plain(&decrypt(&encrypted)?))
 }
 
-/// Parse file import format Antigravity Tools: array JSON berisi
-/// objek {email, refresh_token} (juga menerima objek tunggal /
-/// token.refresh_token). Nilai token tidak pernah dicatat pemanggil.
+/// Parse import TERSTRUKTUR (bukan scan teks): Rustivity/Tools
+/// array {email,refresh_token}, Manager {accounts:[...]} / entitas
+/// {email,token:{refresh_token}}, 9router {accessToken,
+/// refreshToken,expiresAt,projectId,email/name}. Refresh wajib
+/// berawalan 1// (validasi Manager), dedup per email (entri
+/// terakhir menang), email fallback name bila berbentuk email.
 pub fn parse_import_json(raw: &str) -> Vec<AccountVault> {
-    // Format Tools {email, refresh_token} dan 9router provider
-    // antigravity {accessToken, refreshToken, expiresAt, scope,
-    // projectId, email/name, priority, isActive}. Hanya email +
-    // refresh token yang diambil; accessToken tidak disimpan.
-    let mut accounts = Vec::new();
-    let mut from = 0;
-    loop {
-        let next = ["\"refresh_token\"", "\"refreshToken\""]
-            .iter()
-            .filter_map(|k| raw[from..].find(k).map(|rel| (from + rel, *k)))
-            .min_by_key(|(at, _)| *at);
-        let Some((at, key)) = next else { break };
-        let key_name = key.trim_matches('"');
-        // Email terdekat di objek yang sama: sebelum atau sesudah.
-        let window_start = at.saturating_sub(3000);
-        let window_end = (at + 3000).min(raw.len());
-        let window = &raw[window_start..window_end];
-        let email = {
-            let rel_at = at - window_start;
-            let mut best: Option<(usize, String)> = None;
-            let mut scan = 0;
-            while let Some(rel) = window[scan..].find("\"email\"") {
-                let pos = scan + rel;
-                if let Some(v) = extract_json_string(&window[pos..], "email") {
-                    let dist = pos.abs_diff(rel_at);
-                    if best.as_ref().map(|(d, _)| dist < *d).unwrap_or(true) {
-                        best = Some((dist, v));
+    use crate::storage::Json;
+    let Ok(root) = crate::storage::parse_json(raw) else {
+        return Vec::new();
+    };
+    fn str_field(value: &Json, keys: &[&str]) -> String {
+        for key in keys {
+            if let Some(s) = crate::credstore::json_str(value, key) {
+                return s;
+            }
+        }
+        String::new()
+    }
+    fn collect(value: &Json, out: &mut Vec<AccountVault>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        match value {
+            Json::Array(items) => {
+                for item in items {
+                    collect(item, out, depth - 1);
+                }
+            }
+            Json::Object(_) => {
+                let token_obj = crate::credstore::json_get(value, "token");
+                let refresh = {
+                    let direct = str_field(value, &["refresh_token", "refreshToken"]);
+                    if !direct.is_empty() {
+                        direct
+                    } else {
+                        token_obj
+                            .map(|t| str_field(t, &["refresh_token", "refreshToken"]))
+                            .unwrap_or_default()
+                    }
+                };
+                if refresh.starts_with("1//") {
+                    let mut email = str_field(value, &["email", "id_token_email"]);
+                    if email.is_empty() {
+                        let name = str_field(value, &["name"]);
+                        if name.contains('@') {
+                            email = name;
+                        }
+                    }
+                    let access = {
+                        let direct = str_field(value, &["access_token", "accessToken"]);
+                        if !direct.is_empty() {
+                            direct
+                        } else {
+                            token_obj
+                                .map(|t| str_field(t, &["access_token", "accessToken"]))
+                                .unwrap_or_default()
+                        }
+                    };
+                    let expiry_raw = {
+                        let direct = match crate::credstore::json_get(value, "expiresAt")
+                            .or_else(|| crate::credstore::json_get(value, "expiry"))
+                            .or_else(|| crate::credstore::json_get(value, "expiry_date"))
+                        {
+                            Some(Json::String(s)) => s.clone(),
+                            Some(Json::Number(n)) => n.clone(),
+                            _ => String::new(),
+                        };
+                        if !direct.is_empty() {
+                            direct
+                        } else {
+                            token_obj
+                                .and_then(|t| {
+                                    crate::credstore::json_get(t, "expiry").or_else(|| {
+                                        crate::credstore::json_get(t, "expiry_timestamp")
+                                    })
+                                })
+                                .map(|v| match v {
+                                    Json::String(s) => s.clone(),
+                                    Json::Number(n) => n.clone(),
+                                    _ => String::new(),
+                                })
+                                .unwrap_or_default()
+                        }
+                    };
+                    let account = AccountVault {
+                        email,
+                        refresh_token: refresh,
+                        access_token: access,
+                        id_token: str_field(value, &["id_token", "idToken"]),
+                        expiry_epoch: crate::credstore::parse_expiry_epoch(&expiry_raw)
+                            .unwrap_or(0),
+                        project_id: str_field(value, &["project_id", "projectId"]),
+                        core_token_b64: String::new(),
+                    };
+                    // Dedup email: entri terakhir menang (update).
+                    if !account.email.is_empty() {
+                        out.retain(|a| !a.email.eq_ignore_ascii_case(&account.email));
+                    } else {
+                        out.retain(|a| a.refresh_token != account.refresh_token);
+                    }
+                    out.push(account);
+                    return;
+                }
+                if let Json::Object(entries) = value {
+                    for (_, child) in entries {
+                        collect(child, out, depth - 1);
                     }
                 }
-                scan = pos + 7;
             }
-            best.map(|(_, v)| v).unwrap_or_default()
-        };
-        let Some(refresh_token) = extract_json_string(&raw[at..], key_name) else {
-            break;
-        };
-        from = at + key.len();
-        if refresh_token.is_empty()
-            || accounts
-                .iter()
-                .any(|a: &AccountVault| a.refresh_token == refresh_token)
-        {
-            continue;
+            _ => {}
         }
-        accounts.push(AccountVault {
-            email,
-            refresh_token,
-            core_token_b64: String::new(),
-        });
     }
+    let mut accounts = Vec::new();
+    collect(&root, &mut accounts, 6);
     accounts
+}
+
+/// Adopsi vault yatim slug lama (bug import slug mismatch) ke slug
+/// profil sebenarnya bila vault tujuan belum ada. File yatim
+/// dipindah, bukan disalin plaintext.
+pub fn adopt_orphan_vault(data_dir: &Path, orphan_slug: &str, target_slug: &str) -> bool {
+    if orphan_slug == target_slug || vault_exists(data_dir, target_slug) {
+        return false;
+    }
+    let (Some(orphan), Some(target)) = (
+        vault_path(data_dir, orphan_slug),
+        vault_path(data_dir, target_slug),
+    ) else {
+        return false;
+    };
+    if !orphan.is_file() {
+        return false;
+    }
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::rename(&orphan, &target).is_ok()
 }
 
 /// Ekstrak refresh_token dari byte file token core lokal:

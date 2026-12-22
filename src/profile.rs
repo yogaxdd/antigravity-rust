@@ -581,6 +581,70 @@ impl ProfileStore {
         Ok(profile)
     }
 
+    /// Satu sumber kebenaran slug akun dari email: cari profil
+    /// ber-email sama (termasuk default), lalu profil slug
+    /// localpart / slug email-penuh warisan bug lama, baru buat
+    /// profil slug localpart unik. Import/OAuth/repair WAJIB lewat
+    /// sini supaya vault tidak nyangkut slug yatim lagi.
+    pub fn ensure_account(&mut self, email: &str, name_hint: &str) -> Result<Profile, String> {
+        let email = email.trim();
+        if !email.is_empty() {
+            if let Some(existing) = self
+                .all_profiles()
+                .into_iter()
+                .find(|p| p.email.eq_ignore_ascii_case(email))
+            {
+                return Ok(existing);
+            }
+        }
+        let localpart = email.split('@').next().unwrap_or("");
+        let base_slug = slugify(localpart);
+        let full_slug = slugify(email);
+        for candidate in [&base_slug, &full_slug] {
+            if !candidate.is_empty() && candidate != DEFAULT_SLUG {
+                if let Some(existing) = self.find(candidate) {
+                    if existing.email.is_empty() || existing.email.eq_ignore_ascii_case(email) {
+                        self.set_email(candidate, email);
+                        let mut profile = existing;
+                        profile.email = email.to_string();
+                        return Ok(profile);
+                    }
+                }
+            }
+        }
+        let name = if !name_hint.trim().is_empty() {
+            name_hint.trim().to_string()
+        } else if !localpart.is_empty() {
+            localpart.to_string()
+        } else {
+            "akun-import".to_string()
+        };
+        // Slug unik dari localpart; nama tampil boleh email/localpart.
+        let mut slug = if base_slug.is_empty() || base_slug == DEFAULT_SLUG {
+            "akun-import".to_string()
+        } else {
+            base_slug.clone()
+        };
+        let mut suffix = 2;
+        while self.find(&slug).is_some() {
+            slug = format!("{}-{}", base_slug.trim_end_matches('-'), suffix);
+            suffix += 1;
+            if suffix > 999 {
+                return Err("Terlalu banyak akun dengan nama mirip.".into());
+            }
+        }
+        validate_slug(&slug)?;
+        let profile = Profile {
+            slug,
+            name: validate_display_name(&name).unwrap_or_else(|_| "Akun".into()),
+            email: email.to_string(),
+            created_at: now_epoch(),
+            last_used_at: 0,
+        };
+        self.profiles.push(profile.clone());
+        Ok(profile)
+    }
+
     pub fn set_email(&mut self, slug: &str, email: &str) {
         if slug == DEFAULT_SLUG {
             self.default_email = email.to_string();
@@ -984,6 +1048,35 @@ mod tests {
         assert!(!trash.exists());
         assert!(keep.exists(), "folder profil asli tidak ikut terhapus");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ensure_account_slug_one_source() {
+        let mut store = ProfileStore::default();
+        let a = store
+            .ensure_account("aryartf11995@example.com", "")
+            .unwrap();
+        assert_eq!(a.slug, "aryartf11995");
+        let b = store
+            .ensure_account("ARYARTF11995@example.com", "")
+            .unwrap();
+        assert_eq!(a.slug, b.slug);
+        assert_eq!(store.profiles.len(), 1);
+        // Warisan bug lama: profil slug email-penuh email kosong
+        // diadopsi, bukan buat profil baru.
+        let mut legacy = ProfileStore::default();
+        let old = legacy.add("dua@example.com").unwrap();
+        assert_eq!(old.slug, "dua-example-com");
+        let adopted = legacy.ensure_account("dua@example.com", "").unwrap();
+        assert_eq!(adopted.slug, "dua-example-com");
+        assert_eq!(adopted.email, "dua@example.com");
+        assert_eq!(legacy.profiles.len(), 1);
+        // Default ber-email sama tidak diduplikat.
+        let mut main = ProfileStore::default();
+        main.set_email(DEFAULT_SLUG, "utama@example.com");
+        let found = main.ensure_account("utama@example.com", "").unwrap();
+        assert_eq!(found.slug, DEFAULT_SLUG);
+        assert!(main.profiles.is_empty());
     }
 
     #[test]
