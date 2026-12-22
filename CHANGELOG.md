@@ -13,6 +13,9 @@
   per profil: Akun utama tetap `antigravity` (data resmi tidak
   berubah), tambahan `antigravity-<slug>`. Runtime fragment shim
   (home/appDataDir) mengikuti profil aktif.
+- Log host mencatat tiap ipc `profile:add/select/delete` (nama/slug
+  tujuan + hasil) supaya jalur switch bisa diaudit dari log/devlog:
+  devlog shim sesudah switch harus menunjukkan slug profil kedua.
 - Core lama dimatikan dan **ditunggu exit sungguhan** (maks 5 detik)
   sebelum spawn profil berikutnya; log mencatat pid core lama/baru,
   profil, app_data_dir, dan env isolasi tiap spawn (tanpa token).

@@ -692,10 +692,14 @@ fn main() {
             } else if body == "switchAccount:" {
                 let _ = ipc_proxy.send_event(UserEvent::SwitchAccount);
             } else if let Some(slug) = body.strip_prefix("profile:select:") {
+                host_log!("ipc profile:select slug={slug}");
                 let _ = ipc_proxy.send_event(UserEvent::SelectProfile(slug.to_string()));
             } else if let Some(name) = body.strip_prefix("profile:add:") {
-                let _ = ipc_proxy.send_event(UserEvent::AddProfile(percent_decode(name)));
+                let name = percent_decode(name);
+                host_log!("ipc profile:add nama={name:?}");
+                let _ = ipc_proxy.send_event(UserEvent::AddProfile(name));
             } else if let Some(slug) = body.strip_prefix("profile:delete:") {
+                host_log!("ipc profile:delete slug={slug}");
                 let _ = ipc_proxy.send_event(UserEvent::DeleteProfile(slug.to_string()));
             } else if body == "update:now" {
                 let _ = ipc_proxy.send_event(UserEvent::UpdateNow);
