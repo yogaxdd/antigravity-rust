@@ -1286,6 +1286,9 @@ pub fn build_shim(config: &ShimConfig) -> String {
       "Mode hemat RAM eksperimental (toggle, restart)",
       function () {{ ipc("settings:toggleLowRam"); }}));
     section.appendChild(__agyFeatureItem(
+      "Discord Rich Presence (toggle)",
+      function () {{ ipc("settings:toggleDiscordRpc"); }}));
+    section.appendChild(__agyFeatureItem(
       "Cek update Rustivity",
       function () {{ ipc("update:check"); }}));
     return section;

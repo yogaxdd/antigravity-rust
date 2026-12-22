@@ -32,6 +32,7 @@ pub enum TrayAction {
     ToggleIntegratedTitlebar,
     ShowRam,
     ToggleLowRam,
+    ToggleDiscordRpc,
     Quit,
 }
 
@@ -41,6 +42,7 @@ static CALLBACK: OnceLock<Mutex<Option<Callback>>> = OnceLock::new();
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static INTEGRATED_TITLEBAR: AtomicBool = AtomicBool::new(true);
 static LOW_RAM: AtomicBool = AtomicBool::new(false);
+static DISCORD_RPC: AtomicBool = AtomicBool::new(false);
 static ACCOUNTS: OnceLock<Mutex<Vec<TrayAccount>>> = OnceLock::new();
 
 /// Satu akun di submenu tray "Ganti akun".
@@ -136,6 +138,14 @@ pub fn low_ram() -> bool {
     LOW_RAM.load(Ordering::Relaxed)
 }
 
+pub fn set_discord_rpc(enabled: bool) {
+    DISCORD_RPC.store(enabled, Ordering::Relaxed);
+}
+
+pub fn discord_rpc() -> bool {
+    DISCORD_RPC.load(Ordering::Relaxed)
+}
+
 #[cfg(windows)]
 pub struct Tray {
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -185,7 +195,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::{
-        account_menu_items, account_slug_for_id, accounts, close_to_tray, emit,
+        account_menu_items, account_slug_for_id, accounts, close_to_tray, discord_rpc, emit,
         integrated_titlebar, low_ram, Tray, TrayAction,
     };
     use crate::host_log;
@@ -217,6 +227,7 @@ mod imp {
     const ID_TOGGLE_TITLEBAR: usize = 1010;
     const ID_SHOW_RAM: usize = 1011;
     const ID_TOGGLE_LOW_RAM: usize = 1012;
+    const ID_TOGGLE_DISCORD: usize = 1013;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -310,6 +321,12 @@ mod imp {
             "Mode hemat RAM (eksperimental)",
             low_ram(),
         );
+        append(
+            menu,
+            ID_TOGGLE_DISCORD,
+            "Discord Rich Presence",
+            discord_rpc(),
+        );
         append(menu, ID_QUIT, "Keluar", false);
         let mut point = POINT { x: 0, y: 0 };
         GetCursorPos(&mut point);
@@ -358,6 +375,7 @@ mod imp {
                     ID_TOGGLE_TITLEBAR => Some(TrayAction::ToggleIntegratedTitlebar),
                     ID_SHOW_RAM => Some(TrayAction::ShowRam),
                     ID_TOGGLE_LOW_RAM => Some(TrayAction::ToggleLowRam),
+                    ID_TOGGLE_DISCORD => Some(TrayAction::ToggleDiscordRpc),
                     ID_QUIT => Some(TrayAction::Quit),
                     _ => account_slug_for_id(&accounts(), id).map(TrayAction::SwitchTo),
                 };

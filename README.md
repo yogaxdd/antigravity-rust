@@ -380,3 +380,19 @@ Kode AgyHost berlisensi [MIT](LICENSE). Logo A gradien di ikon
 adalah kiriman pemilik repo di atas latar merah api; Antigravity
 dan logo resminya adalah milik Google. Project ini tidak
 berafiliasi dengan Google.
+
+## Discord Rich Presence
+
+Toggle dari tray **Discord Rich Presence** atau menu Rustivity.
+Fitur ini butuh client ID app Discord milikmu sendiri (tidak ada
+client ID orang lain yang di-hardcode):
+
+1. Buat app di https://discord.com/developers/applications
+2. Rich Presence → Art Assets: upload logo dengan nama `rustivity`
+3. Salin Application ID, isi `discord_client_id` di
+   `%LOCALAPPDATA%\AgyHost\settings.json` atau env
+   `AGY_DISCORD_CLIENT_ID`, aktifkan toggle, restart AgyHost.
+
+Activity menampilkan Rustivity, nama profil aktif (tanpa email),
+versi host, dan waktu mulai. Discord mati tidak memblokir UI;
+koneksi IPC lokal dicoba ulang dengan backoff.

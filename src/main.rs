@@ -52,6 +52,7 @@
 
 mod cli;
 mod core;
+mod discord;
 mod log;
 mod profile;
 mod provision;
@@ -90,6 +91,7 @@ enum UserEvent {
     /// Toggle mode hemat RAM dari menu Rustivity di UI core
     /// (ipc settings:toggleLowRam); sama seperti tray.
     ToggleLowRam,
+    ToggleDiscordRpc,
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -231,12 +233,14 @@ fn host_data_dir() -> PathBuf {
 /// Settings host sederhana di %LOCALAPPDATA%\AgyHost\settings.json:
 /// close_to_tray + integrated_titlebar (default true) dan
 /// zoom_percent global (default 100, langkah 10, rentang 50–200).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct HostSettings {
     close_to_tray: bool,
     integrated_titlebar: bool,
     zoom_percent: u32,
     low_ram: bool,
+    discord_rpc: bool,
+    discord_client_id: String,
 }
 
 pub const ZOOM_MIN: u32 = 50;
@@ -273,6 +277,11 @@ fn load_settings(data_dir: &std::path::Path) -> HostSettings {
         integrated_titlebar: parse_bool_setting(&raw, "integrated_titlebar"),
         zoom_percent: parse_zoom_setting(&raw),
         low_ram: parse_bool_setting_default(&raw, "low_ram", false),
+        discord_rpc: parse_bool_setting_default(&raw, "discord_rpc", false),
+        discord_client_id: std::env::var("AGY_DISCORD_CLIENT_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| parse_string_setting(&raw, "discord_client_id")),
     }
 }
 
@@ -290,14 +299,29 @@ fn parse_bool_setting_default(raw: &str, key: &str, default: bool) -> bool {
     !rest.starts_with("false")
 }
 
+fn parse_string_setting(raw: &str, key: &str) -> String {
+    let needle = format!("\"{key}\"");
+    let Some(pos) = raw.find(&needle) else {
+        return String::new();
+    };
+    let rest = raw[pos + needle.len()..].trim_start_matches(|c: char| c != ':');
+    let rest = rest.trim_start_matches(':').trim_start();
+    let Some(rest) = rest.strip_prefix('"') else {
+        return String::new();
+    };
+    rest.chars().take_while(|c| *c != '"').collect()
+}
+
 fn save_settings(data_dir: &std::path::Path, settings: HostSettings) {
     let _ = std::fs::create_dir_all(data_dir);
     let body = format!(
-        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}, \"zoom_percent\": {}, \"low_ram\": {}}}\n",
+        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}, \"zoom_percent\": {}, \"low_ram\": {}, \"discord_rpc\": {}, \"discord_client_id\": \"{}\"}}\n",
         settings.close_to_tray,
         settings.integrated_titlebar,
         zoom_clamp(settings.zoom_percent),
-        settings.low_ram
+        settings.low_ram,
+        settings.discord_rpc,
+        settings.discord_client_id.replace('\\', "").replace('"', "")
     );
     if let Err(e) = std::fs::write(data_dir.join("settings.json"), body) {
         host_log!("PERINGATAN: gagal menyimpan settings.json: {e}");
@@ -614,6 +638,9 @@ struct HostState {
     integrated_titlebar: bool,
     zoom_percent: u32,
     low_ram: bool,
+    discord_rpc: bool,
+    discord_client_id: String,
+    discord: Option<discord::DiscordHandle>,
     /// Peringatan core/app asing dengan data sama (banner konflik
     /// conversation); None = bersih. Diperbarui sebelum tiap spawn.
     conflict_warning: Option<String>,
@@ -634,6 +661,8 @@ impl HostState {
                 integrated_titlebar: self.integrated_titlebar,
                 zoom_percent: self.zoom_percent,
                 low_ram: self.low_ram,
+                discord_rpc: self.discord_rpc,
+                discord_client_id: self.discord_client_id.clone(),
             },
         );
     }
@@ -656,6 +685,40 @@ impl HostState {
             } else {
                 "Mode hemat RAM dimatikan (kembali ke default aman, GPU hidup).\n\nRestart AgyHost untuk menerapkannya."
             },
+        );
+    }
+
+    fn sync_discord(&mut self) {
+        if let Some(handle) = &self.discord {
+            if let Ok(mut state) = handle.state.lock() {
+                *state = self.current.name.clone();
+            }
+        }
+    }
+
+    fn toggle_discord_rpc(&mut self) {
+        self.discord_rpc = !self.discord_rpc;
+        tray::set_discord_rpc(self.discord_rpc);
+        self.save_host_settings();
+        if self.discord_rpc {
+            if self.discord_client_id.trim().is_empty() {
+                win::message_box_info(
+                    "Rustivity — Discord RPC",
+                    "Discord Rich Presence aktif tapi client ID kosong, jadi belum jalan.\n\nBuat app di Discord Developer Portal, upload asset logo bernama rustivity, lalu isi discord_client_id di settings.json AgyHost atau env AGY_DISCORD_CLIENT_ID. Restart AgyHost sesudahnya.",
+                );
+            } else if self.discord.is_none() {
+                self.discord = Some(discord::start(
+                    self.discord_client_id.clone(),
+                    self.current.name.clone(),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                ));
+            }
+        } else if let Some(handle) = self.discord.take() {
+            handle.stop();
+        }
+        host_log!(
+            "discord rpc: {}",
+            if self.discord_rpc { "ON" } else { "OFF" }
         );
     }
 
@@ -915,8 +978,18 @@ fn main() {
         integrated_titlebar: !args.native_titlebar && host_settings.integrated_titlebar,
         zoom_percent: host_settings.zoom_percent,
         low_ram: args.low_ram || host_settings.low_ram,
+        discord_rpc: host_settings.discord_rpc,
+        discord_client_id: host_settings.discord_client_id.clone(),
+        discord: None,
         conflict_warning: None,
     };
+    if state.discord_rpc && !state.discord_client_id.trim().is_empty() {
+        state.discord = Some(discord::start(
+            state.discord_client_id.clone(),
+            state.current.name.clone(),
+            env!("CARGO_PKG_VERSION").to_string(),
+        ));
+    }
     state.refresh_version(args.ide_version_override.as_deref());
     state.refresh_conflict_warning();
 
@@ -1012,6 +1085,8 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::CheckUpdate);
             } else if body == "settings:toggleLowRam" {
                 let _ = ipc_proxy.send_event(UserEvent::ToggleLowRam);
+            } else if body == "settings:toggleDiscordRpc" {
+                let _ = ipc_proxy.send_event(UserEvent::ToggleDiscordRpc);
             } else if body == "update:now" {
                 let _ = ipc_proxy.send_event(UserEvent::UpdateNow);
             } else if body == "update:dismiss" {
@@ -1494,6 +1569,7 @@ fn main() {
                     }
                     state.stop_core(&allowed);
                     state.current = profile;
+                state.sync_discord();
                     state.store.mark_used(&slug);
                     state.save_store();
                     start_current!();
@@ -1524,6 +1600,7 @@ fn main() {
                     }
                     state.stop_core(&allowed);
                     state.current = profile;
+                state.sync_discord();
                     state.store.mark_used(&state.current.slug.clone());
                     state.save_store();
                     start_current!();
@@ -1689,6 +1766,9 @@ fn main() {
             Event::UserEvent(UserEvent::ToggleLowRam) => {
                 host_log!("toggle mode hemat RAM dari menu Rustivity");
                 state.toggle_low_ram();
+            }
+            Event::UserEvent(UserEvent::ToggleDiscordRpc) => {
+                state.toggle_discord_rpc();
             }
             Event::UserEvent(UserEvent::UpdateCheckDone(result, manual)) => {
                 let sumber = if manual { "tray" } else { "background" };
@@ -1982,6 +2062,9 @@ fn main() {
                 }
                 tray::TrayAction::ToggleLowRam => {
                     state.toggle_low_ram();
+                }
+                tray::TrayAction::ToggleDiscordRpc => {
+                    state.toggle_discord_rpc();
                 }
                 tray::TrayAction::ToggleIntegratedTitlebar => {
                     state.integrated_titlebar = !state.integrated_titlebar;

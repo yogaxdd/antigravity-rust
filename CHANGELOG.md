@@ -12,6 +12,12 @@
   WebView2) + total private bytes + 5 proses terbesar, bukan
   working set mentah yang menghitung halaman shared dobel
   (dialog lama pernah menampilkan 910,9 MB yang menyesatkan).
+- **Discord Rich Presence**: IPC lokal `discord-ipc-0..9`,
+  activity Rustivity + profil aktif (tanpa email) + versi,
+  asset key `rustivity`, toggle tray/menu Rustivity, reconnect
+  backoff. Client ID dari settings `discord_client_id`/env
+  `AGY_DISCORD_CLIENT_ID`; tanpa client ID fitur nonaktif dengan
+  petunjuk setup di README.
 - **Mode hemat RAM tidak lagi mematikan GPU**: di LOQ Yoga
   `--disable-gpu`/software rendering menaikkan RAM sampai ~1 GB.
   Mode ini kini eksperimental, hanya heap JS 128 MB + cache
