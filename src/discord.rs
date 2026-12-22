@@ -10,9 +10,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub const DEFAULT_CLIENT_ID: &str = "1584924108565782740";
+
+#[derive(Clone)]
+pub struct RpcState {
+    pub profile: String,
+    pub project: String,
+}
+
 pub struct DiscordHandle {
     stop: Arc<AtomicBool>,
-    pub state: Arc<Mutex<String>>,
+    pub state: Arc<Mutex<RpcState>>,
 }
 
 impl DiscordHandle {
@@ -31,12 +39,19 @@ fn json_escape(raw: &str) -> String {
 pub fn activity_payload(
     pid: u32,
     profile: &str,
+    project: &str,
     version: &str,
     start_secs: u64,
     nonce: &str,
 ) -> String {
+    let details = if project.trim().is_empty() {
+        "Workspace"
+    } else {
+        project.trim()
+    };
     format!(
-        "{{\"cmd\":\"SET_ACTIVITY\",\"args\":{{\"pid\":{pid},\"activity\":{{\"details\":\"Rustivity\",\"state\":\"{}\",\"timestamps\":{{\"start\":{start_secs}}},\"assets\":{{\"large_image\":\"rustivity\",\"large_text\":\"Rustivity v{}\"}}}}}},\"nonce\":\"{}\"}}",
+        "{{\"cmd\":\"SET_ACTIVITY\",\"args\":{{\"pid\":{pid},\"activity\":{{\"details\":\"{}\",\"state\":\"{} · v{}\",\"timestamps\":{{\"start\":{start_secs}}},\"assets\":{{\"large_image\":\"rustivity\",\"large_text\":\"Rustivity\"}},\"buttons\":[{{\"label\":\"Get Rustivity\",\"url\":\"https://github.com/yogaxdd/antigravity-rust\"}}]}}}},\"nonce\":\"{}\"}}",
+        json_escape(details),
         json_escape(profile),
         json_escape(version),
         json_escape(nonce)
@@ -102,7 +117,10 @@ fn read_frame(file: &mut std::fs::File) -> std::io::Result<()> {
 /// `handle.state`. Berhenti saat `handle.stop()`.
 pub fn start(client_id: String, profile: String, version: String) -> DiscordHandle {
     let stop = Arc::new(AtomicBool::new(false));
-    let state = Arc::new(Mutex::new(profile));
+    let state = Arc::new(Mutex::new(RpcState {
+        profile,
+        project: String::new(),
+    }));
     let handle = DiscordHandle {
         stop: stop.clone(),
         state: state.clone(),
@@ -124,19 +142,24 @@ pub fn start(client_id: String, profile: String, version: String) -> DiscordHand
                 && read_frame(&mut pipe).is_ok();
             let mut last_profile = String::new();
             while alive && !stop.load(Ordering::Relaxed) {
-                let profile = state.lock().map(|s| s.clone()).unwrap_or_default();
-                if profile != last_profile {
+                let current = state.lock().map(|s| s.clone()).unwrap_or(RpcState {
+                    profile: String::new(),
+                    project: String::new(),
+                });
+                let key = format!("{}|{}", current.profile, current.project);
+                if key != last_profile {
                     nonce += 1;
                     let payload = activity_payload(
                         std::process::id(),
-                        &profile,
+                        &current.profile,
+                        &current.project,
                         &version,
                         start_secs,
                         &nonce.to_string(),
                     );
                     alive = pipe.write_all(&frame(1, &payload)).is_ok()
                         && read_frame(&mut pipe).is_ok();
-                    last_profile = profile;
+                    last_profile = key;
                 } else {
                     sleep_interruptible(&stop, Duration::from_secs(5));
                 }
@@ -164,10 +187,24 @@ mod tests {
 
     #[test]
     fn activity_payload_shape() {
-        let payload = activity_payload(42, "Akun utama", "0.3.7", 1_700_000_000, "1");
+        let payload = activity_payload(
+            42,
+            "Akun utama",
+            "antigravity-rust",
+            "0.3.7",
+            1_700_000_000,
+            "1",
+        );
         assert!(payload.contains("\"cmd\":\"SET_ACTIVITY\""), "{payload}");
-        assert!(payload.contains("\"details\":\"Rustivity\""), "{payload}");
-        assert!(payload.contains("\"state\":\"Akun utama\""), "{payload}");
+        assert!(
+            payload.contains("\"details\":\"antigravity-rust\""),
+            "{payload}"
+        );
+        assert!(payload.contains("Get Rustivity"), "{payload}");
+        assert!(
+            payload.contains("\"state\":\"Akun utama · v0.3.7\""),
+            "{payload}"
+        );
         assert!(
             payload.contains("\"large_image\":\"rustivity\""),
             "{payload}"

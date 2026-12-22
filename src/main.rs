@@ -92,6 +92,7 @@ enum UserEvent {
     /// (ipc settings:toggleLowRam); sama seperti tray.
     ToggleLowRam,
     ToggleDiscordRpc,
+    RpcProject(String),
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -281,7 +282,14 @@ fn load_settings(data_dir: &std::path::Path) -> HostSettings {
         discord_client_id: std::env::var("AGY_DISCORD_CLIENT_ID")
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| parse_string_setting(&raw, "discord_client_id")),
+            .unwrap_or_else(|| {
+                let saved = parse_string_setting(&raw, "discord_client_id");
+                if saved.trim().is_empty() {
+                    discord::DEFAULT_CLIENT_ID.to_string()
+                } else {
+                    saved
+                }
+            }),
     }
 }
 
@@ -691,7 +699,7 @@ impl HostState {
     fn sync_discord(&mut self) {
         if let Some(handle) = &self.discord {
             if let Ok(mut state) = handle.state.lock() {
-                *state = self.current.name.clone();
+                state.profile = self.current.name.clone();
             }
         }
     }
@@ -704,7 +712,7 @@ impl HostState {
             if self.discord_client_id.trim().is_empty() {
                 win::message_box_info(
                     "Rustivity — Discord RPC",
-                    "Discord Rich Presence aktif tapi client ID kosong, jadi belum jalan.\n\nBuat app di Discord Developer Portal, upload asset logo bernama rustivity, lalu isi discord_client_id di settings.json AgyHost atau env AGY_DISCORD_CLIENT_ID. Restart AgyHost sesudahnya.",
+                    "Discord Rich Presence aktif.\n\nBuat app di Discord Developer Portal, upload asset logo bernama rustivity, lalu isi discord_client_id di settings.json AgyHost atau env AGY_DISCORD_CLIENT_ID. Restart AgyHost sesudahnya.",
                 );
             } else if self.discord.is_none() {
                 self.discord = Some(discord::start(
@@ -1087,6 +1095,8 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::ToggleLowRam);
             } else if body == "settings:toggleDiscordRpc" {
                 let _ = ipc_proxy.send_event(UserEvent::ToggleDiscordRpc);
+            } else if let Some(name) = body.strip_prefix("rpc:project:") {
+                let _ = ipc_proxy.send_event(UserEvent::RpcProject(percent_decode(name)));
             } else if body == "update:now" {
                 let _ = ipc_proxy.send_event(UserEvent::UpdateNow);
             } else if body == "update:dismiss" {
@@ -1769,6 +1779,13 @@ fn main() {
             }
             Event::UserEvent(UserEvent::ToggleDiscordRpc) => {
                 state.toggle_discord_rpc();
+            }
+            Event::UserEvent(UserEvent::RpcProject(project)) => {
+                if let Some(handle) = &state.discord {
+                    if let Ok(mut rpc) = handle.state.lock() {
+                        rpc.project = project.chars().take(80).collect();
+                    }
+                }
             }
             Event::UserEvent(UserEvent::UpdateCheckDone(result, manual)) => {
                 let sumber = if manual { "tray" } else { "background" };

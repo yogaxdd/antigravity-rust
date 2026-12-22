@@ -384,15 +384,18 @@ berafiliasi dengan Google.
 ## Discord Rich Presence
 
 Toggle dari tray **Discord Rich Presence** atau menu Rustivity.
-Fitur ini butuh client ID app Discord milikmu sendiri (tidak ada
-client ID orang lain yang di-hardcode):
+Default memakai Discord app **Rustivity** milik pemilik repo
+(Application ID publik `1584924108565782740`, app icon logo A
+api); bisa di-override lewat `discord_client_id` di settings.json
+AgyHost atau env `AGY_DISCORD_CLIENT_ID`.
 
-1. Buat app di https://discord.com/developers/applications
-2. Rich Presence → Art Assets: upload logo dengan nama `rustivity`
-3. Salin Application ID, isi `discord_client_id` di
-   `%LOCALAPPDATA%\AgyHost\settings.json` atau env
-   `AGY_DISCORD_CLIENT_ID`, aktifkan toggle, restart AgyHost.
+Supaya gambar activity muncul, pemilik app harus upload Rich
+Presence art asset bernama **`rustivity`** di Discord Developer
+Portal, app Rustivity, Rich Presence, Art Assets (logo A api,
+minimal 512x512).
 
-Activity menampilkan Rustivity, nama profil aktif (tanpa email),
-versi host, dan waktu mulai. Discord mati tidak memblokir UI;
+Activity: details = nama project/workspace aktif (fallback
+"Workspace"), state = profil aktif + versi host, tombol
+**Get Rustivity** ke repo ini, waktu mulai. Nama profil saja,
+tanpa email/isi conversation. Discord mati tidak memblokir UI;
 koneksi IPC lokal dicoba ulang dengan backoff.

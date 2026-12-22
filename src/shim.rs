@@ -1154,6 +1154,30 @@ pub fn build_shim(config: &ShimConfig) -> String {
   function __agyElText(el) {{
     return el && el.textContent ? String(el.textContent).trim() : "";
   }}
+  // Discord RPC: nama project/workspace aktif dari DOM UI core
+  // (judul saja, bukan isi conversation/email), kirim ke host.
+  var __agyRpcProject = "";
+  function __agyDetectProject() {{
+    try {{
+      var name = "";
+      var active = document.querySelector(
+        "[aria-current='page'],[aria-selected='true'],[data-active='true']");
+      if (active) {{ name = __agyElText(active); }}
+      if (!name || name.length > 80 || name.indexOf("@") >= 0) {{
+        var title = String(document.title || "").trim();
+        if (title && title !== "Antigravity" && title !== "Rustivity") {{
+          name = title.split("—")[0].split("|")[0].trim();
+        }}
+      }}
+      if (!name || name.length > 80 || name.indexOf("@") >= 0) {{ name = "Workspace"; }}
+      if (name !== __agyRpcProject) {{
+        __agyRpcProject = name;
+        ipc("rpc:project:" + encodeURIComponent(name));
+      }}
+    }} catch (e) {{}}
+  }}
+  setInterval(__agyDetectProject, 5000);
+  setTimeout(__agyDetectProject, 3000);
   function __agyElRect(el) {{
     try {{ return el.getBoundingClientRect(); }} catch (e) {{ return null; }}
   }}
