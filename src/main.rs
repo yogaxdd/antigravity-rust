@@ -28,6 +28,12 @@
 //! dibaca host), switch satu klik dari pemilih maupun submenu tray,
 //! splash "Pindah ke <nama>…", log auth diredaksi, dan URL yang
 //! diminta core (ANTIGRAVITY_OPEN_URL) dibuka di browser default.
+//!
+//! v0.3.0: nativeStorage persisten di host per profil
+//! (%LOCALAPPDATA%\AgyHost\storage\<slug>.json). Dulu berbasis
+//! localStorage WebView2 yang origin-bound ke port acak core, jadi
+//! flag onboarding selesai hilang dan modal "One last thing…"
+//! muncul tiap buka.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -38,6 +44,7 @@ mod profile;
 mod provision;
 mod shim;
 mod splash;
+mod storage;
 mod tray;
 mod update;
 mod win;
@@ -57,7 +64,9 @@ use wry::WebViewBuilderExtWindows;
 enum UserEvent {
     Status(u64, String),
     Progress(u64, f32, String),
-    CoreReady(u64, Box<core::RunningCore>, String),
+    CoreReady(u64, Box<core::RunningCore>, String, Option<String>),
+    StorageInject(u64, String),
+    StorageUpdate(String, bool, String),
     CoreFailed(u64, String),
     CoreExited(u64),
     ProvisionDone(u64, Result<(), String>),
@@ -414,17 +423,42 @@ fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
             params.port_timeout,
         ) {
             Ok(running) => {
+                // Snapshot storage persisten profil ini (v0.3.0):
+                // kecil -> fragment runtime; besar -> evaluate_script
+                // sesudah navigasi (getItems shim menunggu snapshot).
+                let snapshot = storage::storage_path(&params.data_dir, &params.profile.slug)
+                    .map(|path| storage::load_snapshot(&path).to_string_compact())
+                    .unwrap_or_else(|| "{}".to_string());
+                let sync_snapshot =
+                    storage::sync_storage_path(&params.data_dir, &params.profile.slug)
+                        .map(|path| storage::load_snapshot(&path).to_string_compact())
+                        .unwrap_or_else(|| "{}".to_string());
+                let storage_in_fragment =
+                    snapshot.len() + sync_snapshot.len() <= storage::MAX_FRAGMENT_SNAPSHOT_BYTES;
+                let storage_js = if storage_in_fragment {
+                    None
+                } else {
+                    Some(format!(
+                        "if(window.__agySetStorage)window.__agySetStorage({snapshot},{sync_snapshot});"
+                    ))
+                };
+                let storage_fragment = if storage_in_fragment {
+                    format!(",\"storage\":{snapshot},\"syncStorage\":{sync_snapshot}")
+                } else {
+                    ",\"storagePending\":true".to_string()
+                };
                 // Runtime per-spawn untuk shim lewat fragment (dibersihkan
                 // shim dari URL sebelum script UI jalan).
                 let runtime = format!(
                     "{{\"csrf\":\"{}\",\"profileSlug\":\"{}\",\"profileName\":\"{}\",\
-                     \"home\":\"{}\",\"appDataDir\":\"{}\",\"runtimeDir\":\"{}\"}}",
+                     \"home\":\"{}\",\"appDataDir\":\"{}\",\"runtimeDir\":\"{}\"{}}}",
                     json_escape(&csrf_token),
                     json_escape(&params.profile.slug),
                     json_escape(&params.profile.name),
                     json_escape(&home_dir),
                     json_escape(&format!("{home_dir}\\.gemini\\{app_data_dir}")),
                     json_escape(&home_dir),
+                    storage_fragment,
                 );
                 let url = format!(
                     "{}://127.0.0.1:{}/?csrf_token={}#agyhost={}",
@@ -437,7 +471,12 @@ fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
                     generation,
                     "Menghubungkan ke UI…".to_string(),
                 ));
-                let _ = proxy.send_event(UserEvent::CoreReady(generation, Box::new(running), url));
+                let _ = proxy.send_event(UserEvent::CoreReady(
+                    generation,
+                    Box::new(running),
+                    url,
+                    storage_js,
+                ));
             }
             Err(message) => {
                 let _ = proxy.send_event(UserEvent::CoreFailed(generation, message));
@@ -771,6 +810,23 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::ProvisionDownload);
             } else if body == "provision:openDownloadPage" {
                 open_external_checked(provision::DOWNLOAD_PAGE);
+            } else if let Some(rest) = body.strip_prefix("storage:update:") {
+                // storage:update:<slug>:<changes json ter-encode>
+                if let Some((slug, encoded)) = rest.split_once(':') {
+                    let _ = ipc_proxy.send_event(UserEvent::StorageUpdate(
+                        slug.to_string(),
+                        false,
+                        percent_decode(encoded),
+                    ));
+                }
+            } else if let Some(rest) = body.strip_prefix("storage:sync:") {
+                if let Some((slug, encoded)) = rest.split_once(':') {
+                    let _ = ipc_proxy.send_event(UserEvent::StorageUpdate(
+                        slug.to_string(),
+                        true,
+                        percent_decode(encoded),
+                    ));
+                }
             } else if let Some(message) = body.strip_prefix("log:") {
                 crate::log::line(&format!("[ui] {message}"));
             } else {
@@ -1018,7 +1074,7 @@ fn main() {
                     let _ = webview.evaluate_script(&splash::set_progress_js(pct, &status));
                 }
             }
-            Event::UserEvent(UserEvent::CoreReady(generation, core_running, url)) => {
+            Event::UserEvent(UserEvent::CoreReady(generation, core_running, url, storage_js)) => {
                 if generation != state.generation {
                     // Spawn lama (user sudah ganti akun): matikan, jangan tampil.
                     host_log!("core generasi lama siap; dimatikan (sudah ganti akun)");
@@ -1053,6 +1109,22 @@ fn main() {
                 if let Err(e) = webview.load_url(&url) {
                     host_log!("gagal navigasi ke UI core: {e}");
                 }
+                // Snapshot storage besar disuntik sesudah navigasi;
+                // ulangi beberapa kali karena evaluate_script ke
+                // halaman yang belum load bisa hilang (getItems shim
+                // menunggu snapshot maks 5 detik).
+                if let Some(js) = storage_js {
+                    let _ = webview.evaluate_script(&js);
+                    for delay_ms in [700_u64, 2000] {
+                        let inject_proxy = proxy.clone();
+                        let js = js.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(delay_ms));
+                            let _ = inject_proxy
+                                .send_event(UserEvent::StorageInject(generation, js));
+                        });
+                    }
+                }
                 // Banner update di atas UI core (halaman baru, elemen
                 // banner lama hilang). Delay kecil supaya DOM siap;
                 // evaluate_script ke halaman yang belum load bisa
@@ -1064,6 +1136,37 @@ fn main() {
                         let _ = banner_proxy
                             .send_event(UserEvent::UpdateProgress(String::new()));
                     });
+                }
+            }
+            Event::UserEvent(UserEvent::StorageInject(generation, js)) => {
+                if generation == state.generation {
+                    let _ = webview.evaluate_script(&js);
+                }
+            }
+            Event::UserEvent(UserEvent::StorageUpdate(slug, sync, changes)) => {
+                // Merge changes shim ke file storage profil secara
+                // atomik. Log kunci saja, isi item tidak pernah dicatat.
+                let path = if sync {
+                    storage::sync_storage_path(&state.data_dir, &slug)
+                } else {
+                    storage::storage_path(&state.data_dir, &slug)
+                };
+                match path {
+                    Some(path) => match storage::apply_update(&path, &changes) {
+                        Ok(keys) => host_log!(
+                            "storage {} profil {} diperbarui: {} kunci ({})",
+                            if sync { "sinkron" } else { "nativeStorage" },
+                            slug,
+                            keys.len(),
+                            keys.join(", ")
+                        ),
+                        Err(e) => host_log!(
+                            "PERINGATAN: update storage profil {slug} ditolak: {e}"
+                        ),
+                    },
+                    None => host_log!(
+                        "PERINGATAN: update storage slug tidak aman ditolak: {slug:?}"
+                    ),
                 }
             }
             Event::UserEvent(UserEvent::CoreFailed(generation, message)) => {

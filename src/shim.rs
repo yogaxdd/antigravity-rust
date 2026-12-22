@@ -311,6 +311,111 @@ pub fn build_shim(config: &ShimConfig) -> String {
         ? "dark" : "light";
   }} catch (e) {{ window.__AG_RESOLVED_THEME__ = "dark"; }}
 
+
+  // ---- Storage persisten host (v0.3.0) ----
+  // Dulu nativeStorage berbasis localStorage WebView2, tapi origin UI
+  // http://127.0.0.1:<port acak> berubah tiap spawn core, jadi flag
+  // onboarding selesai hilang dan modal "One last thing…" muncul
+  // tiap buka. Sekarang items disimpan HOST di
+  // %LOCALAPPDATA%\AgyHost\storage\<slug>.json: snapshot disuntik
+  // lewat fragment runtime (atau evaluate_script bila besar, getItems
+  // menunggu), updateItems mengirim changes via ipc
+  // storage:update:<slug>:<json ter-encode> dan host merge atomik.
+  var __agyStorageItems = {{}};
+  var __agySyncItems = {{}};
+  var __agyStorageDirty = {{}};
+  var __agyStorageCallbacks = [];
+  var __agyStorageReady = false;
+  var __agyStorageWaiters = [];
+  function __agyStorageClone(items) {{
+    try {{ return JSON.parse(JSON.stringify(items || {{}})); }}
+    catch (e) {{ return {{}}; }}
+  }}
+  function __agyStorageSend(kind, changes) {{
+    try {{
+      ipc("storage:" + kind + ":" + __agyProfileSlug + ":" +
+        encodeURIComponent(JSON.stringify(changes || {{}})));
+    }} catch (e) {{ devlog("nativeStorage", "kirim update ke host gagal: " + e); }}
+  }}
+  function __agyStorageApplyLocal(changes) {{
+    Object.keys(changes || {{}}).forEach(function (key) {{
+      __agyStorageDirty[key] = true;
+      if (changes[key] === null) {{ delete __agyStorageItems[key]; }}
+      else {{ __agyStorageItems[key] = changes[key]; }}
+    }});
+  }}
+  function __agyStorageMigrateLocal() {{
+    // Migrasi sekali dari localStorage lama (origin saat ini saja;
+    // origin port lama memang sudah tidak terbaca — itulah bug-nya).
+    // Hanya bila snapshot host kosong, supaya tidak menimpa data baru.
+    try {{
+      if (Object.keys(__agyStorageItems).length === 0) {{
+        var raw = window.localStorage.getItem(
+          "agyhost:nativeStorage:" + __agyProfileSlug);
+        var parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === "object" &&
+            Object.keys(parsed).length > 0) {{
+          __agyStorageApplyLocal(parsed);
+          __agyStorageSend("update", parsed);
+          devlog("nativeStorage", "migrasi " + Object.keys(parsed).length +
+            " item dari localStorage lama ke storage host");
+        }}
+      }}
+      if (Object.keys(__agySyncItems).length === 0 && window.localStorage) {{
+        var prefix = "agyhost:" + __agyProfileSlug + ":";
+        var migrated = {{}};
+        for (var i = 0; i < window.localStorage.length; i++) {{
+          var key = window.localStorage.key(i);
+          if (key && key.indexOf(prefix) === 0) {{
+            migrated[key.slice(prefix.length)] =
+              window.localStorage.getItem(key);
+          }}
+        }}
+        if (Object.keys(migrated).length > 0) {{
+          Object.keys(migrated).forEach(function (k) {{
+            __agySyncItems[k] = migrated[k];
+          }});
+          __agyStorageSend("sync", migrated);
+          devlog("nativeStorage", "migrasi " + Object.keys(migrated).length +
+            " item storage sinkron lama ke storage host");
+        }}
+      }}
+    }} catch (e) {{ devlog("nativeStorage", "migrasi localStorage gagal: " + e); }}
+  }}
+  function __agyStorageSetSnapshot(items, syncItems) {{
+    // Snapshot host masuk di BAWAH perubahan lokal yang sudah terjadi
+    // sebelum snapshot tiba (kunci dirty menang).
+    var snapshot = __agyStorageClone(items);
+    Object.keys(snapshot).forEach(function (key) {{
+      if (!__agyStorageDirty[key]) {{ __agyStorageItems[key] = snapshot[key]; }}
+    }});
+    var syncSnapshot = __agyStorageClone(syncItems);
+    Object.keys(syncSnapshot).forEach(function (key) {{
+      if (!Object.prototype.hasOwnProperty.call(__agySyncItems, key)) {{
+        __agySyncItems[key] = syncSnapshot[key];
+      }}
+    }});
+    __agyStorageReady = true;
+    __agyStorageMigrateLocal();
+    var waiters = __agyStorageWaiters;
+    __agyStorageWaiters = [];
+    waiters.forEach(function (resolve) {{
+      resolve(__agyStorageClone(__agyStorageItems));
+    }});
+    devlog("nativeStorage", "snapshot host siap: " +
+      Object.keys(__agyStorageItems).length + " item profil " + __agyProfileSlug);
+  }}
+  window.__agySetStorage = __agyStorageSetSnapshot;
+  if (__agyRuntime.storage || __agyRuntime.syncStorage) {{
+    __agyStorageSetSnapshot(__agyRuntime.storage, __agyRuntime.syncStorage);
+  }} else if (!__agyRuntime.storagePending) {{
+    // Halaman splash/pemilih (tanpa core): tidak ada snapshot menyusul.
+    __agyStorageReady = true;
+  }}
+  // Bila storagePending, host menyuntik snapshot via evaluate_script
+  // sesudah navigasi; getItems menunggu (maks 5 detik) supaya UI
+  // tidak membaca storage kosong lalu mengulang onboarding.
+
   // Bridge host eksplisit. Semua fungsi di sini benar-benar bekerja,
   // kecuali yang ditandai no-op di komentarnya.
   window.__AGY_HOST__ = Object.freeze({{
@@ -321,21 +426,23 @@ pub fn build_shim(config: &ShimConfig) -> String {
     platform: "win32",
     openUrl: function (url) {{ ipc("openUrl:" + String(url || "")); }},
     log: hostLog,
-    // Storage sinkron berbasis localStorage profil WebView2 host ini.
-    // Persist antar-run selama folder data AgyHost tidak dihapus,
-    // tapi TIDAK berbagi storage dengan Antigravity resmi (Electron).
+    // Storage sinkron persisten di host per profil (v0.3.0, sama
+    // seperti nativeStorage; dulu localStorage origin-bound).
+    // TIDAK berbagi storage dengan Antigravity resmi (Electron).
     storage: Object.freeze({{
       getItem: function (key) {{
-        try {{ return window.localStorage.getItem("agyhost:" + __agyProfileSlug + ":" + key); }}
-        catch (e) {{ return null; }}
+        return Object.prototype.hasOwnProperty.call(__agySyncItems, key)
+          ? __agySyncItems[key] : null;
       }},
       setItem: function (key, value) {{
-        try {{ window.localStorage.setItem("agyhost:" + __agyProfileSlug + ":" + key, String(value)); }}
-        catch (e) {{ hostLog("storage setItem gagal: " + e); }}
+        __agySyncItems[key] = String(value);
+        var changes = {{}}; changes[key] = String(value);
+        __agyStorageSend("sync", changes);
       }},
       removeItem: function (key) {{
-        try {{ window.localStorage.removeItem("agyhost:" + __agyProfileSlug + ":" + key); }}
-        catch (e) {{ /* abaikan */ }}
+        delete __agySyncItems[key];
+        var changes = {{}}; changes[key] = null;
+        __agyStorageSend("sync", changes);
       }}
     }})
   }});
@@ -497,27 +604,33 @@ pub fn build_shim(config: &ShimConfig) -> String {
 
   // nativeStorage resmi: getItems() -> Promise<object semua item>,
   // updateItems(changes) merge (null = hapus), onChanged(cb) ->
-  // unsubscribe, cb menerima changes. Di sini satu JSON object per
-  // profil di localStorage WebView2.
-  var __agyStorageKey = "agyhost:nativeStorage:" + __agyProfileSlug;
-  var __agyStorageCallbacks = [];
-  function __agyStorageRead() {{
-    try {{
-      var raw = window.localStorage.getItem(__agyStorageKey);
-      var parsed = raw ? JSON.parse(raw) : {{}};
-      return parsed && typeof parsed === "object" ? parsed : {{}};
-    }} catch (e) {{ return {{}}; }}
-  }}
+  // unsubscribe, cb menerima changes. Items persisten di host per
+  // profil (lihat Storage persisten host di atas), bukan localStorage.
   window.nativeStorage = Object.freeze({{
-    getItems: function () {{ return Promise.resolve(__agyStorageRead()); }},
+    getItems: function () {{
+      if (__agyStorageReady) {{
+        return Promise.resolve(__agyStorageClone(__agyStorageItems));
+      }}
+      return new Promise(function (resolve) {{
+        __agyStorageWaiters.push(resolve);
+        setTimeout(function () {{
+          if (!__agyStorageReady) {{
+            __agyStorageReady = true;
+            devlog("nativeStorage",
+              "snapshot host tidak tiba dalam 5 detik; pakai item lokal");
+            var waiters = __agyStorageWaiters;
+            __agyStorageWaiters = [];
+            waiters.forEach(function (r) {{
+              r(__agyStorageClone(__agyStorageItems));
+            }});
+          }}
+        }}, 5000);
+      }});
+    }},
     updateItems: function (changes) {{
       try {{
-        var items = __agyStorageRead();
-        Object.keys(changes || {{}}).forEach(function (key) {{
-          if (changes[key] === null) {{ delete items[key]; }}
-          else {{ items[key] = changes[key]; }}
-        }});
-        window.localStorage.setItem(__agyStorageKey, JSON.stringify(items));
+        __agyStorageApplyLocal(changes || {{}});
+        __agyStorageSend("update", changes || {{}});
         __agyStorageCallbacks.slice().forEach(function (cb) {{
           try {{ cb(changes); }} catch (e) {{ devlog("nativeStorage", "onChanged callback error: " + e); }}
         }});
@@ -788,6 +901,15 @@ mod tests {
         assert!(shim.contains("__agyIsDragArea"));
         assert!(shim.contains("__agySetMaximized"));
         assert!(shim.contains("var __agyIntegratedTitlebar = true;"));
+        // Storage persisten host (v0.3.0): snapshot runtime, update
+        // via ipc, migrasi localStorage, getItems menunggu snapshot.
+        assert!(shim.contains("__agyStorageSetSnapshot"));
+        assert!(shim.contains("window.__agySetStorage"));
+        assert!(shim.contains("storagePending"));
+        assert!(shim.contains("\"storage:\" + kind"));
+        assert!(shim.contains("__agyStorageMigrateLocal"));
+        assert!(shim.contains("agyhost:nativeStorage:"));
+        assert!(!shim.contains("window.localStorage.setItem(__agyStorageKey"));
     }
 
     #[test]

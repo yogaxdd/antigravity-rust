@@ -21,7 +21,7 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.9** (account manager satu klik ala Antigravity-Manager secara UX tanpa mengambil alih token: kartu akun + status login metadata, submenu tray Ganti akun, splash pindah akun, log auth diredaksi; v0.2.8 fix isolasi profil; v0.2.7 fix pemilih akun tidak bisa diklik: script halaman inline di-namespace `window.__agyHostPage`, tidak lagi bentrok `ipc` dengan shim/wry; v0.2.6 title bar terpadu frameless sebaris menu bar UI core; v0.2.5 logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
+Status: **v0.3.0** (nativeStorage persisten di host per profil — fix onboarding "One last thing…" muncul tiap buka karena localStorage origin-bound ke port acak core; v0.2.9 account manager satu klik ala Antigravity-Manager secara UX tanpa mengambil alih token: kartu akun + status login metadata, submenu tray Ganti akun, splash pindah akun, log auth diredaksi; v0.2.8 fix isolasi profil; v0.2.7 fix pemilih akun tidak bisa diklik: script halaman inline di-namespace `window.__agyHostPage`, tidak lagi bentrok `ipc` dengan shim/wry; v0.2.6 title bar terpadu frameless sebaris menu bar UI core; v0.2.5 logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
 port HTTPS UI core, bukan port HTTP RPC; v0.2.1: self-update dari
 GitHub Releases + system tray + perintah `antigravity` dari cmd;
 v0.2: fast switch account + auto-provision core).
@@ -136,10 +136,17 @@ data/token yang sama.
   dimatikan dan ditunggu exit-nya (maks 5 detik, pid tercatat di log)
   sebelum core profil berikutnya spawn. Log host mencatat profil,
   app_data_dir, dan env isolasi tiap spawn (tanpa token).
-  Catatan WebView2: user data folder WebView2 dipakai bersama antar
-  profil; storage shim (`nativeStorage`) diprefix slug profil jadi
-  tidak nyampur, dan membersihkan browsing data tiap ganti akun
-  sengaja tidak dilakukan karena akan menghapus storage semua profil.
+  Catatan storage (v0.3.0): `nativeStorage` UI dan storage sinkron
+  shim persisten di host per profil di
+  `%LOCALAPPDATA%\AgyHost\storage\<slug>.json` (+ `<slug>.sync.json`),
+  bukan localStorage WebView2. Dulu localStorage origin-bound ke
+  `http://127.0.0.1:<port acak>` core yang berubah tiap spawn, jadi
+  flag onboarding selesai hilang dan modal "One last thing…"
+  muncul tiap buka. Host menyuntikkan snapshot saat spawn profil,
+  `updateItems` merge atomik (tmp+rename, null = hapus), migrasi
+  sekali dari localStorage lama bila file host masih kosong. Isi
+  item tidak pernah dicatat ke log (kunci saja). Folder data resmi
+  Antigravity tidak disentuh.
   Token login sendiri disimpan core di home profil, bukan WebView2. Host tidak pernah membaca/menyalin/mencatat isi token; yang
   disimpan host hanya metadata di
   `%LOCALAPPDATA%\AgyHost\profiles.json` (nama, slug, waktu).
@@ -383,11 +390,8 @@ Sisanya baru terbukti setelah tes v0.2.7 di LOQ:
   mencatat semua kandidat port + klasifikasinya.
 
 - **Bridge storage UI**: shim menyediakan `window.__APP_CONFIG__`,
-  `__AG_ENDPOINTS__`, `__AG_CSRF__`, tema, `nativeStorage` berbasis
-  localStorage, dan `electronUpdater` no-op jujur. Bentuk bridge yang
-  benar-benar diharapkan UI desktop Google belum diketahui; error
-  seperti "No native storage bridge found" mungkin masih muncul dan
-  akan tercatat di log host (console UI diteruskan ke log).
+  `__AG_ENDPOINTS__`, `__AG_CSRF__`, tema, `nativeStorage` persisten
+  di host per profil (v0.3.0), dan `electronUpdater` no-op jujur.
 - **OAuth callback**: link login dibuka di browser default; apakah
   callback-nya kembali ke core dengan benar belum dites.
 - **Voice/mic**: izin mic diteruskan ke WebView2/Windows apa adanya;

@@ -1,5 +1,32 @@
 # Changelog AgyHost
 
+## v0.3.0 — 22 Des 2026
+
+- **Fix onboarding "One last thing before getting started…" muncul
+  tiap buka** (laporan Yoga: modal itu spam tiap membuka AgyHost).
+  Akar: `nativeStorage` shim berbasis `localStorage` WebView2,
+  sedangkan origin UI `http://127.0.0.1:<port acak>` berubah tiap
+  spawn core, jadi localStorage origin lama tidak terbaca dan flag
+  onboarding selesai hilang tiap buka.
+- `nativeStorage` sekarang persisten di host per profil:
+  `%LOCALAPPDATA%\AgyHost\storage\<slug>.json` (Akun utama slug
+  `default`; folder data resmi Antigravity tidak disentuh). Host
+  membaca snapshot saat spawn profil dan menyuntikkannya ke shim
+  lewat fragment runtime (snapshot besar via evaluate_script,
+  `getItems` menunggu maks 5 detik); `updateItems` mengirim changes
+  via ipc `storage:update:<slug>:<json ter-encode>`, host merge ke
+  file secara atomik (tmp+rename), null = hapus. Validasi object
+  JSON + batas ukuran (update 1 MiB, file 4 MiB); isi item tidak
+  pernah dicatat ke log, kunci saja.
+- Migrasi sekali: bila file host kosong, shim membaca localStorage
+  lama di origin saat ini dan mengirimnya ke host untuk disimpan.
+- Storage sinkron `__AGY_HOST__.storage` yang dulu juga
+  localStorage origin-bound dipindah ke mekanisme persisten yang
+  sama (`<slug>.sync.json`).
+- Port tetap sengaja tidak dipakai (tabrakan antar profil/instance).
+- Tes: klik **Continue** onboarding sekali, tutup/buka lagi AgyHost
+  (atau switch akun bolak-balik), modal tidak muncul lagi.
+
 ## v0.2.9 — 22 Des 2026
 
 - **Account manager satu klik ala Antigravity-Manager secara UX,
