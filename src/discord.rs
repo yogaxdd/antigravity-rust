@@ -126,6 +126,7 @@ pub fn start(client_id: String, profile: String, version: String) -> DiscordHand
     let state = Arc::new(Mutex::new(RpcState {
         profile,
         project: String::new(),
+        model: String::new(),
     }));
     let handle = DiscordHandle {
         stop: stop.clone(),
@@ -151,6 +152,7 @@ pub fn start(client_id: String, profile: String, version: String) -> DiscordHand
                 let current = state.lock().map(|s| s.clone()).unwrap_or(RpcState {
                     profile: String::new(),
                     project: String::new(),
+                    model: String::new(),
                 });
                 let key = format!("{}|{}|{}", current.profile, current.project, current.model);
                 if key != last_profile {
@@ -198,6 +200,7 @@ mod tests {
             42,
             "Akun utama",
             "antigravity-rust",
+            "Gemini Hydrogen Low",
             "0.3.7",
             1_700_000_000,
             "1",
