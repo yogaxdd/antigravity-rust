@@ -1329,8 +1329,46 @@ pub fn build_shim(config: &ShimConfig) -> String {
   }}
   window.__agyDetectProject = __agyDetectProject;
   window.__agyDetectModel = __agyDetectModel;
-  setInterval(function () {{ __agyDetectProject(); __agyDetectModel(); }}, 1000);
-  setTimeout(function () {{ __agyDetectProject(); __agyDetectModel(); }}, 800);
+
+  // Auth dari UI (v0.4.2): email+plan/Sign Out tampil = signed_in,
+  // walau file token core tidak ketemu host. Email dikirim ke host
+  // lokal buat kartu akun, TIDAK ditulis ke devlog/log.
+  var __agyAuthState = "";
+  function __agyDetectAuth() {{
+    try {{
+      var signedIn = false, loginScreen = false, email = "";
+      var docs = __agyRpcDocs();
+      for (var di = 0; di < docs.length; di++) {{
+        var text = docs[di].body ? String(docs[di].body.innerText || "") : "";
+        if (/Continue with Google|Welcome to (Antigravity|Rustivity)/.test(text) &&
+            /Copy sign-in link|Enter authorization code/.test(text)) {{
+          loginScreen = true;
+        }}
+        if (/Sign Out|Your plan:/.test(text)) {{ signedIn = true; }}
+        var m = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{{2,}}/);
+        if (m && /Sign Out|Your plan:|Settings/.test(text)) {{
+          signedIn = true; email = m[0];
+        }}
+      }}
+      var state = signedIn ? "signed-in" : (loginScreen ? "login-screen" : "");
+      if (state && state !== __agyAuthState) {{
+        __agyAuthState = state;
+        devlog("auth", state === "signed-in"
+          ? "UI signed_in (email tampil di UI)"
+          : "layar login tampil; fallback Copy sign-in link / Enter authorization code tersedia di layar");
+        ipc(state === "signed-in"
+          ? "auth:signed-in:" + encodeURIComponent(email)
+          : "auth:login-screen");
+      }}
+    }} catch (e) {{ devlog("auth", "deteksi gagal: " + e); }}
+  }}
+  window.__agyDetectAuth = __agyDetectAuth;
+  setInterval(function () {{
+    __agyDetectProject(); __agyDetectModel(); __agyDetectAuth();
+  }}, 1000);
+  setTimeout(function () {{
+    __agyDetectProject(); __agyDetectModel(); __agyDetectAuth();
+  }}, 800);
   function __agyElRect(el) {{
     try {{ return el.getBoundingClientRect(); }} catch (e) {{ return null; }}
   }}
@@ -1479,6 +1517,21 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }}
     var label = __agyFindMenuExact("Antigravity", 48, 320);
     if (label) {{ __agyReplaceElText(label, "Rustivity"); }}
+    // Heading login saja (v0.4.2): "Welcome to Antigravity" ->
+    // "Welcome to Rustivity". Terms/conversation tidak disentuh
+    // karena hanya elemen heading persis teks itu.
+    var docs = __agyRpcDocs();
+    for (var di = 0; di < docs.length; di++) {{
+      var heads = docs[di].querySelectorAll("h1,h2,h3,div,span,p");
+      for (var hi = 0; hi < heads.length; hi++) {{
+        var el = heads[hi];
+        if (el.children && el.children.length > 2) {{ continue; }}
+        if (__agyElText(el) === "Welcome to Antigravity") {{
+          __agyReplaceElText(el, "Welcome to Rustivity");
+        }}
+      }}
+    }}
+
     var version = __agyFindVersionItem();
     if (version) {{
       var wanted = "Rustivity v" + __agyHostVersion +
@@ -1533,6 +1586,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
         // (ganti project/model tanpa menunggu interval).
         __agyDetectProject();
         __agyDetectModel();
+        __agyDetectAuth();
       }}, 80);
     }});
     var __agyRustivityStart = function () {{
@@ -1739,6 +1793,13 @@ mod tests {
         assert!(shim.contains("__agyRpcDocs"));
         assert!(shim.contains("kandidat model"));
         assert!(shim.contains(r#"devlog("rpc", "model=" + best)"#));
+        // Welcome login + auth UI (v0.4.2).
+        assert!(shim.contains("Welcome to Rustivity"));
+        assert!(shim.contains(r#"__agyElText(el) === "Welcome to Antigravity""#));
+        assert!(shim.contains("__agyDetectAuth"));
+        assert!(shim.contains("auth:signed-in:"));
+        assert!(shim.contains("auth:login-screen"));
+        assert!(shim.contains("Copy sign-in link"));
     }
 
     #[test]

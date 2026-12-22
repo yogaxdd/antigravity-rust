@@ -102,6 +102,12 @@ Sejak v0.4.1 switch account adalah **token-swap satu folder**
 - **Satu home/user/data folder bersama** untuk semua akun (folder
   Antigravity resmi, `--app_data_dir antigravity`), jadi project,
   conversation, dan setting sama di semua akun.
+- Status login juga dibaca dari UI: email/plan tampil =
+  Sudah login, walau file token core tidak ketemu. Dialog
+  login belum selesai hanya muncul di layar login; core tidak
+  dimatikan saat login Google berjalan tanpa konfirmasi, dan
+  fallback "Copy sign-in link" / "Enter authorization code"
+  tersedia bila halaman sesudah login di Chrome error.
 - Yang membedakan akun hanya isi file token core
   (`jetski-standalone-oauth-token`). Klik akun tujuan = core
   dimatikan bersih, token akun sekarang di-snapshot, token akun

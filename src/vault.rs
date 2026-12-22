@@ -47,37 +47,123 @@ pub fn active_token_candidates(real_home: &Path) -> Vec<PathBuf> {
     profile::token_file_candidates(Path::new(""), profile::DEFAULT_SLUG, Some(real_home))
 }
 
-/// Lokasi token aktif: kandidat ada+tidak kosong dengan mtime
-/// terbaru; bila tidak ada, kandidat utama `~/.gemini/<token>`
-/// (tempat core menulis token sesudah login).
-pub fn active_token_path(real_home: &Path) -> PathBuf {
-    let candidates = active_token_candidates(real_home);
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for path in &candidates {
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.is_file() && meta.len() > 0 {
-                let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-                    best = Some((modified, path.clone()));
-                }
+pub fn active_token_exists(real_home: &Path) -> bool {
+    !discover_token_candidates(real_home).is_empty()
+}
+
+/// Satu file kandidat token hasil scan agresif: path + ukuran.
+/// Isi file TIDAK pernah dicatat; nama+ukuran saja buat devlog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenCandidate {
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+fn tokenish_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    (lower.contains("jetski")
+        || lower.contains("oauth")
+        || lower.contains("token")
+        || lower.contains("auth"))
+        && !lower.ends_with(".log")
+        && !lower.contains("settings")
+        && !lower.contains("keybindings")
+}
+
+fn scan_token_dir(dir: &Path, depth: usize, out: &mut Vec<TokenCandidate>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            scan_token_dir(&path, depth - 1, out);
+        } else if meta.is_file() && meta.len() > 0 && meta.len() <= 5_000_000 {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if tokenish_name(&name) {
+                out.push(TokenCandidate {
+                    path,
+                    size: meta.len(),
+                });
             }
         }
     }
-    best.map(|(_, p)| p).unwrap_or_else(|| {
-        candidates.into_iter().next().unwrap_or_else(|| {
-            real_home
-                .join(".gemini")
-                .join("jetski-standalone-oauth-token")
-        })
-    })
 }
 
-pub fn active_token_exists(real_home: &Path) -> bool {
-    active_token_candidates(real_home).iter().any(|p| {
-        std::fs::metadata(p)
-            .map(|m| m.is_file() && m.len() > 0)
-            .unwrap_or(false)
-    })
+/// Scan agresif kandidat file token core (v0.4.2): lokasi/format
+/// token core tidak terdokumentasi dan snapshot lama bisa kosong
+/// padahal UI signed_in. Cari nama jetski/oauth/token/auth di
+/// ~/.gemini + AppData Antigravity (kedalaman terbatas), urut
+/// mtime terbaru dulu. Kandidat lama yang dikenal selalu ikut.
+pub fn discover_token_candidates(real_home: &Path) -> Vec<TokenCandidate> {
+    let mut out: Vec<TokenCandidate> = Vec::new();
+    for path in active_token_candidates(real_home) {
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.is_file() && meta.len() > 0 {
+                out.push(TokenCandidate {
+                    path,
+                    size: meta.len(),
+                });
+            }
+        }
+    }
+    for dir in [
+        real_home.join(".gemini"),
+        real_home
+            .join("AppData")
+            .join("Roaming")
+            .join("Antigravity"),
+        real_home.join("AppData").join("Local").join("Antigravity"),
+    ] {
+        scan_token_dir(&dir, 3, &mut out);
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
+    out.sort_by_key(|c| {
+        std::cmp::Reverse(
+            std::fs::metadata(&c.path)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH),
+        )
+    });
+    out
+}
+
+/// Snapshot kandidat token terbaik (mtime terbaru) ke vault,
+/// mempertahankan email/refresh_token vault lama bila file token
+/// baru tidak memuatnya. Mengembalikan (tersimpan, kandidat).
+pub fn snapshot_best_token(
+    real_home: &Path,
+    vault_file: &Path,
+    encrypt: CryptFn,
+    decrypt: CryptFn,
+) -> Result<(bool, Vec<TokenCandidate>), String> {
+    let candidates = discover_token_candidates(real_home);
+    let Some(best) = candidates.first() else {
+        return Ok((false, candidates));
+    };
+    let old = load_account_vault(vault_file, decrypt).unwrap_or_default();
+    if !snapshot_token_file(&best.path, vault_file, encrypt)? {
+        return Ok((false, candidates));
+    }
+    let mut account = load_account_vault(vault_file, decrypt)?;
+    let mut changed = false;
+    if account.email.is_empty() && !old.email.is_empty() {
+        account.email = old.email;
+        changed = true;
+    }
+    if account.refresh_token.is_empty() && !old.refresh_token.is_empty() {
+        account.refresh_token = old.refresh_token;
+        changed = true;
+    }
+    if changed {
+        save_account_vault(vault_file, &account, encrypt)?;
+    }
+    Ok((true, candidates))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -126,7 +212,13 @@ pub fn inject_vault(vault_file: &Path, token_file: &Path, decrypt: CryptFn) -> R
 /// Hapus semua kandidat token aktif (buat layar login akun baru).
 /// Pemanggil wajib snapshot/backup dulu.
 pub fn clear_active_tokens(real_home: &Path) -> Result<(), String> {
-    for path in active_token_candidates(real_home) {
+    let mut paths = active_token_candidates(real_home);
+    for cand in discover_token_candidates(real_home) {
+        if !paths.contains(&cand.path) {
+            paths.push(cand.path);
+        }
+    }
+    for path in paths {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -346,6 +438,37 @@ mod tests {
         let written = std::fs::read_to_string(&token).unwrap();
         assert!(written.contains("satu@example.com"));
         assert!(written.contains("refresh_token"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn discover_and_snapshot_aggressive_candidates() {
+        let base = temp_base("discover");
+        let home = base.join("home");
+        let nested = home
+            .join(".gemini")
+            .join("antigravity")
+            .join("oauth-token.json");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, br#"{"email":"x@example.com"}"#).unwrap();
+        std::fs::write(nested.parent().unwrap().join("settings.json"), b"{}").unwrap();
+        let cands = discover_token_candidates(&home);
+        assert!(
+            cands.iter().any(|c| c.path == nested && c.size > 0),
+            "{cands:?}"
+        );
+        assert!(!cands.iter().any(|c| c.path.ends_with("settings.json")));
+        assert!(active_token_exists(&home));
+        let vault = base.join("data").join("akun.bin");
+        let (saved, found) =
+            snapshot_best_token(&home, &vault, stub_encrypt, stub_decrypt).unwrap();
+        assert!(saved && !found.is_empty());
+        assert_eq!(
+            load_account_vault(&vault, stub_decrypt).unwrap().email,
+            "x@example.com"
+        );
+        clear_active_tokens(&home).unwrap();
+        assert!(!active_token_exists(&home));
         let _ = std::fs::remove_dir_all(&base);
     }
 

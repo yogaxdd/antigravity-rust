@@ -1,5 +1,26 @@
 # Changelog AgyHost
 
+## v0.4.2 — 22 Des 2026
+
+- **"Welcome to Antigravity" jadi "Welcome to Rustivity"** di
+  heading layar login (patch DOM shim, hanya heading persis;
+  terms/conversation tidak disentuh).
+- **Akun sudah login tidak lagi dibilang belum login**: shim
+  mendeteksi signed_in dari UI (email/plan/Sign Out tampil),
+  host menandai akun aktif Sudah login dan menyimpan emailnya
+  di kartu akun (email tidak ditulis ke log). Dialog login
+  belum selesai hanya muncul bila benar-benar di layar login.
+- **Snapshot token agresif**: kandidat file token core dicari
+  di `~/.gemini` + AppData Antigravity (nama jetski/oauth/
+  token/auth), kandidat terbaru di-snapshot ke vault DPAPI
+  saat switch dan berkala; devlog mencatat nama file + ukuran
+  saja, tanpa isi.
+- **Wording dialog login diperjelas** tanpa jargon: core tidak
+  dimatikan saat login Google berjalan tanpa konfirmasi
+  eksplisit, dan fallback "Copy sign-in link" / "Enter
+  authorization code" ditampilkan bila halaman sesudah login
+  di Chrome error.
+
 ## v0.4.1 — 22 Des 2026
 
 - **Switch account dirombak jadi token-swap satu folder** (kaya

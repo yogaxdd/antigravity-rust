@@ -95,6 +95,10 @@ enum UserEvent {
     ToggleDiscordRpc,
     RpcProject(String),
     RpcModel(String),
+    /// UI core signed_in (email tampil); email lokal, tidak di-log.
+    AuthSignedIn(String),
+    /// Layar login UI core tampil (OAuth mungkin berjalan).
+    AuthLoginScreen,
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -439,12 +443,21 @@ fn real_home() -> Option<PathBuf> {
 
 /// Kartu akun account manager dari state sekarang.
 fn account_cards(state: &HostState) -> Vec<profile::AccountCard> {
-    profile::account_cards(
+    let mut cards = profile::account_cards(
         &state.store,
         &state.token_owner,
         &state.data_dir,
         real_home().as_deref(),
-    )
+    );
+    // UI signed_in menang atas vault kosong (v0.4.2).
+    if state.ui_signed_in {
+        for card in &mut cards {
+            if card.profile.slug == state.current.slug {
+                card.login = profile::LoginStatus::LoggedIn;
+            }
+        }
+    }
+    cards
 }
 
 /// Sinkronkan submenu tray "Ganti akun" dengan daftar akun sekarang.
@@ -465,7 +478,8 @@ fn sync_tray_accounts(state: &HostState) {
 /// Status login akun token-swap: vault akun ada, atau token aktif
 /// sedang terikat akun ini. Bukan kandidat home terisolasi lama.
 fn login_status_of(state: &HostState, slug: &str) -> profile::LoginStatus {
-    if vault::vault_exists(&state.data_dir, slug)
+    if (slug == state.current.slug && state.ui_signed_in)
+        || vault::vault_exists(&state.data_dir, slug)
         || (slug == state.token_owner
             && real_home()
                 .map(|h| vault::active_token_exists(&h))
@@ -662,6 +676,12 @@ struct HostState {
     token_owner: String,
     /// Akun sebelum switch terakhir, buat rollback bila spawn gagal.
     pending_rollback: Option<String>,
+    /// UI core melaporkan signed_in (email/plan tampil).
+    ui_signed_in: bool,
+    /// Layar login UI core sedang tampil (OAuth mungkin berjalan).
+    ui_login_screen: bool,
+    /// Ringkasan kandidat token terakhir yang di-log (anti spam).
+    last_token_candidates: String,
 }
 
 impl HostState {
@@ -785,11 +805,36 @@ impl HostState {
         let Some(vault_file) = vault::vault_path(&self.data_dir, slug) else {
             return Err(format!("Slug akun tidak aman: {slug}"));
         };
-        let saved = vault::snapshot_token_file(
-            &vault::active_token_path(&home),
+        let (saved, candidates) = vault::snapshot_best_token(
+            &home,
             &vault_file,
             vault::dpapi_encrypt,
+            vault::dpapi_decrypt,
         )?;
+        // Devlog kandidat: nama file + ukuran saja, tanpa isi/path
+        // lengkap user. Hanya saat berubah, snapshot berkala tidak spam.
+        let summary = candidates
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} ({} B)",
+                    c.path.file_name().unwrap_or_default().to_string_lossy(),
+                    c.size
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if summary != self.last_token_candidates {
+            self.last_token_candidates = summary.clone();
+            host_log!(
+                "kandidat token core: {}",
+                if summary.is_empty() {
+                    "(kosong)".into()
+                } else {
+                    summary
+                }
+            );
+        }
         if saved {
             if let Ok(account) = vault::load_account_vault(&vault_file, vault::dpapi_decrypt) {
                 if !account.email.is_empty() {
@@ -823,11 +868,8 @@ impl HostState {
         }
         // Backup token aktif sebelum injeksi (rollback spawn gagal).
         let backup = vault::backup_path(&self.data_dir);
-        let _ = vault::snapshot_token_file(
-            &vault::active_token_path(&home),
-            &backup,
-            vault::dpapi_encrypt,
-        );
+        let _ =
+            vault::snapshot_best_token(&home, &backup, vault::dpapi_encrypt, vault::dpapi_decrypt);
         if vault::vault_exists(&self.data_dir, &target) {
             if previous == target && vault::active_token_exists(&home) {
                 // Akun sama: token aktif mungkin hasil rotasi core,
@@ -852,6 +894,8 @@ impl HostState {
                 host_log!("token aktif disimpan sebagai vault akun {target}");
             }
         }
+        self.ui_signed_in = false;
+        self.ui_login_screen = false;
         self.pending_rollback = if previous != target {
             Some(previous)
         } else {
@@ -1092,6 +1136,9 @@ fn main() {
         conflict_warning: None,
         token_owner: initial_token_owner,
         pending_rollback: None,
+        ui_signed_in: false,
+        ui_login_screen: false,
+        last_token_candidates: String::new(),
     };
     if state.discord_rpc && !state.discord_client_id.trim().is_empty() {
         state.discord = Some(discord::start(
@@ -1202,6 +1249,11 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::ToggleDiscordRpc);
             } else if let Some(name) = body.strip_prefix("rpc:project:") {
                 let _ = ipc_proxy.send_event(UserEvent::RpcProject(percent_decode(name)));
+            } else if let Some(email) = body.strip_prefix("auth:signed-in:") {
+                // Email tidak dicatat ke log.
+                let _ = ipc_proxy.send_event(UserEvent::AuthSignedIn(percent_decode(email)));
+            } else if body == "auth:login-screen" {
+                let _ = ipc_proxy.send_event(UserEvent::AuthLoginScreen);
             } else if let Some(name) = body.strip_prefix("rpc:model:") {
                 let _ = ipc_proxy.send_event(UserEvent::RpcModel(percent_decode(name)));
             } else if body == "update:now" {
@@ -1384,21 +1436,24 @@ fn main() {
         if state.running.is_none() || state.current.slug == target_slug {
             return true;
         }
-        if login_status_of(state, &state.current.slug) != profile::LoginStatus::NotLoggedIn {
+        // Sudah signed_in di UI: jangan dialog, akunnya ada.
+        // Dialog hanya bila benar-benar di layar login dan OAuth
+        // mungkin sedang berjalan di Chrome: core yang menunggu
+        // hasil login tidak dimatikan tanpa konfirmasi eksplisit.
+        if state.ui_signed_in || !state.ui_login_screen {
             return true;
         }
         host_log!(
-            "switch dari profil {} yang belum login diminta; minta konfirmasi (callback login core bisa mati)",
+            "switch dari akun {} saat layar login tampil diminta; minta konfirmasi eksplisit sebelum core dimatikan",
             state.current.slug
         );
         win::confirm_box(
-            "AgyHost — login belum selesai",
+            "Rustivity — login belum selesai",
             &format!(
-                "Profil \"{}\" belum selesai login.\n\n\
-                 Pindah akun sekarang akan mematikan core profil ini, \
-                 dan callback login di Chrome bisa gagal                  (localhost refused).\n\n\
-                 Selesaikan login dulu (login di Chrome, kembali ke \
-                 AgyHost, klik Continue), atau tetap pindah?",
+                "Akun \"{}\" sedang di layar login dan proses login di Chrome mungkin belum selesai.\n\n\
+                 Kalau pindah akun sekarang, Rustivity harus me-restart core-nya, dan login yang sedang berjalan bisa gagal sehingga kamu harus mengulang dari awal.\n\n\
+                 Selesaikan login dulu di Chrome, lalu kembali ke Rustivity. Kalau halaman sesudah login di Chrome error, pakai fallback di layar login: \"Copy sign-in link\" untuk membuka ulang link login, atau \"Trouble signing in? Enter authorization code\" untuk memasukkan kode otorisasi manual.\n\n\
+                 Tetap pindah akun dan batalkan login ini?",
                 state.current.name
             ),
         )
@@ -2007,6 +2062,26 @@ fn main() {
             }
             Event::UserEvent(UserEvent::ToggleDiscordRpc) => {
                 state.toggle_discord_rpc();
+            }
+            Event::UserEvent(UserEvent::AuthSignedIn(email)) => {
+                if !state.ui_signed_in {
+                    host_log!("UI core signed_in; akun {} ditandai Sudah login", state.current.slug);
+                }
+                state.ui_signed_in = true;
+                state.ui_login_screen = false;
+                if email.contains('@') && email.len() <= 254 {
+                    state.store.set_email(&state.current.slug.clone(), &email);
+                    state.save_store();
+                }
+                let _ = state.snapshot_active_token(&state.current.slug.clone());
+                sync_tray_accounts(&state);
+            }
+            Event::UserEvent(UserEvent::AuthLoginScreen) => {
+                if !state.ui_login_screen {
+                    host_log!("layar login UI core tampil; core tidak dimatikan tanpa konfirmasi selama login");
+                }
+                state.ui_login_screen = true;
+                state.ui_signed_in = false;
             }
             Event::UserEvent(UserEvent::RpcModel(model)) => {
                 if let Some(handle) = &state.discord {
