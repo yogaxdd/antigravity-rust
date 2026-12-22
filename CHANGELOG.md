@@ -1,5 +1,21 @@
 # Changelog AgyHost
 
+## v0.2.7 — 22 Des 2026
+
+- **Fix pemilih akun tidak bisa diklik / tambah akun** (devlog LOQ
+  Yoga di v0.2.5: `Uncaught SyntaxError: Identifier 'ipc' has
+  already been declared`, lalu klik akun `TypeError: ipc is not a
+  function` dan Tambah akun `ReferenceError: addProfile is not
+  defined`). Script halaman inline splash/pemilih/provision/error
+  mendeklarasikan `function ipc/addProfile/delProfile/startDownload`
+  di global, bentrok dengan `window.ipc` wry/shim; SyntaxError-nya
+  membunuh seluruh script halaman. Sekarang semua handler ada di
+  namespace `window.__agyHostPage` (satu script bersama), banner
+  update memakai nama lokal `agyIpc`, dan JS status/progress
+  dibungkus IIFE — tidak ada lagi deklarasi nama generik di global.
+  Smoke test node dengan `window.ipc` yang sudah ada membuktikan
+  addProfile/select/delete mengirim pesan ipc yang benar.
+
 ## v0.2.6 — 22 Des 2026
 
 - **Title bar terpadu** (permintaan Yoga sesudah melihat title bar

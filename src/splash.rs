@@ -117,6 +117,36 @@ fn page(title: &str, body: &str) -> String {
     )
 }
 
+/// Script halaman inline: semua handler di namespace
+/// `window.__agyHostPage`. JANGAN deklarasikan nama generik
+/// (ipc/addProfile/...) di global — bentrok dengan `window.ipc`
+/// wry/shim dan SyntaxError-nya membunuh seluruh script halaman
+/// (bukti devlog LOQ v0.2.5: pemilih akun tidak bisa diklik).
+const PAGE_SCRIPT: &str = r#"<script>
+window.__agyHostPage = (function () {
+  function agyIpc(m) { try { window.ipc.postMessage(m); } catch (e) {} }
+  return {
+    ipc: agyIpc,
+    startDownload: function () {
+      var b = document.getElementById('agy-download');
+      if (b) { b.disabled = true; b.textContent = 'Mengunduh\u2026'; }
+      agyIpc('provision:download');
+    },
+    addProfile: function () {
+      var el = document.getElementById('agy-new-profile');
+      var name = (el.value || '').trim();
+      if (!name) { el.focus(); return; }
+      agyIpc('profile:add:' + encodeURIComponent(name));
+    },
+    delProfile: function (slug, name) {
+      if (confirm('Hapus profil "' + name + '"?\n\nToken login, percakapan, dan data profil ini akan dihapus permanen. Akun utama tidak terpengaruh.')) {
+        agyIpc('profile:delete:' + slug);
+      }
+    }
+  };
+})();
+</script>"#;
+
 pub fn splash_html() -> String {
     page(
         "Antigravity",
@@ -135,10 +165,10 @@ pub fn error_html(message: &str, log_path: &str) -> String {
 <div class="error-box">{}</div>
 <div class="log-path">Log host: {}</div>
 <div class="btn-row">
-<button onclick="ipc('retry:')">Coba lagi</button>
-<button class="secondary" onclick="ipc('switchAccount:')">Ganti akun</button>
+<button onclick="window.__agyHostPage.ipc('retry:')">Coba lagi</button>
+<button class="secondary" onclick="window.__agyHostPage.ipc('switchAccount:')">Ganti akun</button>
 </div>
-<script>function ipc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}</script>"#,
+{PAGE_SCRIPT}"#,
             html_escape(message),
             html_escape(log_path)
         ),
@@ -166,19 +196,12 @@ resmi tidak pernah dijalankan AgyHost.
 Path yang sudah dicoba:
 {}</div>
 <div class="btn-row">
-<button id="agy-download" onclick="startDownload()">Download core resmi</button>
-<button class="secondary" onclick="ipc('provision:openDownloadPage')">Buka halaman download resmi</button>
-<button class="secondary" onclick="ipc('retry:')">Coba lagi</button>
+<button id="agy-download" onclick="window.__agyHostPage.startDownload()">Download core resmi</button>
+<button class="secondary" onclick="window.__agyHostPage.ipc('provision:openDownloadPage')">Buka halaman download resmi</button>
+<button class="secondary" onclick="window.__agyHostPage.ipc('retry:')">Coba lagi</button>
 </div>
 <div class="log-path">Log host: {}</div>
-<script>
-function ipc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
-function startDownload(){{
-  var b=document.getElementById('agy-download');
-  if(b){{b.disabled=true;b.textContent='Mengunduh…';}}
-  ipc('provision:download');
-}}
-</script>"#,
+{PAGE_SCRIPT}"#,
             html_escape(&tried),
             html_escape(log_path)
         ),
@@ -216,13 +239,13 @@ pub fn picker_html(profiles: &[Profile], last_slug: &str, notice: Option<&str>) 
             String::new()
         } else {
             format!(
-                r#"<span class="del" title="Hapus profil" onclick="event.stopPropagation();delProfile('{slug}','{name_js}')">Hapus</span>"#,
+                r#"<span class="del" title="Hapus profil" onclick="event.stopPropagation();window.__agyHostPage.delProfile('{slug}','{name_js}')">Hapus</span>"#,
                 slug = html_escape(&p.slug),
                 name_js = html_escape(&p.name.replace('\\', "\\\\").replace('\'', "\\'")),
             )
         };
         rows.push_str(&format!(
-            r#"<div class="profile" onclick="ipc('profile:select:{slug}')">
+            r#"<div class="profile" onclick="window.__agyHostPage.ipc('profile:select:{slug}')">
 <div class="avatar">{initial}</div>
 <div class="meta"><div class="name">{name}</div>
 <div class="sub">{sub}{last_badge}</div></div>
@@ -248,25 +271,12 @@ tersimpan oleh core di profilnya masing-masing.</div>
 <div class="add-row">
 <input id="agy-new-profile" type="text" maxlength="60"
        placeholder="Nama akun baru, mis. Akun kedua"
-       onkeydown="if(event.key==='Enter')addProfile()">
-<button onclick="addProfile()">Tambah akun</button>
+       onkeydown="if(event.key==='Enter')window.__agyHostPage.addProfile()">
+<button onclick="window.__agyHostPage.addProfile()">Tambah akun</button>
 </div>
 <div class="hint">Akun baru mulai dari nol: login sekali, lalu percakapan
 dan setting-nya terpisah dari Akun utama.</div>
-<script>
-function ipc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
-function addProfile(){{
-  var el=document.getElementById('agy-new-profile');
-  var name=(el.value||'').trim();
-  if(!name){{el.focus();return;}}
-  ipc('profile:add:'+encodeURIComponent(name));
-}}
-function delProfile(slug,name){{
-  if(confirm('Hapus profil "'+name+'"?\n\nToken login, percakapan, dan data profil ini akan dihapus permanen. Akun utama tidak terpengaruh.')){{
-    ipc('profile:delete:'+slug);
-  }}
-}}
-</script>"#
+{PAGE_SCRIPT}"#
         ),
     )
 }
@@ -277,16 +287,16 @@ pub fn set_status_js(status: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', " ");
-    format!("var el=document.getElementById('agy-status'); if(el){{el.textContent=\"{escaped}\";}}")
+    format!(
+        "(function(){{var el=document.getElementById('agy-status'); if(el){{el.textContent=\"{escaped}\";}}}})();"
+    )
 }
 
 /// JS memperbarui progress bar unduhan (0-100) + teks status.
 pub fn set_progress_js(percent: f32, status: &str) -> String {
     let pct = percent.clamp(0.0, 100.0);
     format!(
-        "var w=document.getElementById('agy-progress'); if(w){{w.style.display='block';}}\
-         var b=document.getElementById('agy-progress-bar'); if(b){{b.style.width='{pct:.1}%';}}\
-         {}",
+        "(function(){{var w=document.getElementById('agy-progress'); if(w){{w.style.display='block';}}         var b=document.getElementById('agy-progress-bar'); if(b){{b.style.width='{pct:.1}%';}}}})();         {}",
         set_status_js(status)
     )
 }
@@ -349,8 +359,17 @@ mod tests {
         assert!(html.contains("Akun &lt;Kedua&gt;"));
         assert!(html.contains("profile:delete:"));
         assert!(html.contains("Tambah akun"));
-        // Default tidak punya tombol hapus: hanya satu delProfile.
-        assert_eq!(html.matches("delProfile(").count(), 2); // definisi + 1 tombol
+        // Default tidak punya tombol hapus: hanya satu tombol hapus.
+        assert_eq!(html.matches("__agyHostPage.delProfile(").count(), 1);
+        // Namespace anti-bentrok (bug LOQ v0.2.5): tidak ada deklarasi
+        // global generik yang membunuh script halaman.
+        assert!(html.contains("window.__agyHostPage"));
+        assert!(html.contains("__agyHostPage.addProfile()"));
+        assert!(html.contains("__agyHostPage.ipc('profile:select:default')"));
+        assert!(!html.contains("function ipc("));
+        assert!(!html.contains("function addProfile("));
+        assert!(!html.contains("onclick=\"ipc("));
+        assert!(!html.contains("onclick=\"addProfile()\""));
     }
 }
 
@@ -382,14 +401,14 @@ pub fn show_update_banner_js(version: &str) -> String {
     +'<button id="agy-update-later" style="background:rgba(109,8,16,.8);color:#fff5f0;'
     +'border:1px solid rgba(255,140,90,.5);border-radius:999px;padding:7px 16px;cursor:pointer">Nanti</button>';
   document.body.appendChild(d);
-  function ipc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
+  function agyIpc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
   document.getElementById('agy-update-now').onclick=function(){{
     this.disabled=true;this.textContent='Mengunduh…';
     document.getElementById('agy-update-later').style.display='none';
-    ipc('update:now');
+    agyIpc('update:now');
   }};
   document.getElementById('agy-update-later').onclick=function(){{
-    d.style.display='none';ipc('update:dismiss');
+    d.style.display='none';agyIpc('update:dismiss');
   }};
 }})();"#,
         version = js_escape(version)
@@ -399,7 +418,7 @@ pub fn show_update_banner_js(version: &str) -> String {
 /// JS memperbarui teks banner selama update berjalan (progres %).
 pub fn set_update_status_js(status: &str) -> String {
     format!(
-        "var el=document.getElementById('agy-update-text'); if(el){{el.textContent=\"{}\";}}",
+        "(function(){{var el=document.getElementById('agy-update-text'); if(el){{el.textContent=\"{}\";}}}})();",
         js_escape(status)
     )
 }
@@ -418,9 +437,9 @@ pub fn show_update_error_js(message: &str) -> String {
     +'<button id="agy-update-close" style="background:rgba(109,8,16,.8);color:#fff5f0;'
     +'border:1px solid rgba(255,140,90,.5);border-radius:999px;padding:7px 16px;cursor:pointer">Tutup</button>';
   d.firstChild.textContent="{message}";
-  function ipc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
-  document.getElementById('agy-update-open').onclick=function(){{ipc('update:openReleases');}};
-  document.getElementById('agy-update-close').onclick=function(){{d.style.display='none';ipc('update:dismiss');}};
+  function agyIpc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
+  document.getElementById('agy-update-open').onclick=function(){{agyIpc('update:openReleases');}};
+  document.getElementById('agy-update-close').onclick=function(){{d.style.display='none';agyIpc('update:dismiss');}};
 }})();"#,
         message = js_escape(message)
     )

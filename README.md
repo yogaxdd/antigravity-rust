@@ -21,7 +21,7 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.6** (title bar terpadu frameless sebaris menu bar UI core; v0.2.5 logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
+Status: **v0.2.7** (fix pemilih akun tidak bisa diklik: script halaman inline di-namespace `window.__agyHostPage`, tidak lagi bentrok `ipc` dengan shim/wry; v0.2.6 title bar terpadu frameless sebaris menu bar UI core; v0.2.5 logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
 port HTTPS UI core, bukan port HTTP RPC; v0.2.1: self-update dari
 GitHub Releases + system tray + perintah `antigravity` dari cmd;
 v0.2: fast switch account + auto-provision core).
@@ -317,11 +317,11 @@ Semua baris devlog juga masuk log host
 menu tray **Buka log host**. DevTools WebView2 bisa dibuka dari menu
 tray **DevTools** atau flag `--devtools`.
 
-## Belum terverifikasi (v0.2.6)
+## Belum terverifikasi (v0.2.7)
 
 Sudah terbukti dari tes LOQ: jendela terbuka, core spawn, dan port
 HTTP RPC core membalas `unauthorized` di root (v0.2.1 black screen).
-Sisanya baru terbukti setelah tes v0.2.6 di LOQ:
+Sisanya baru terbukti setelah tes v0.2.7 di LOQ:
 
 - **Title bar terpadu**: drag dari area kosong menu bar, double-click
   maximize/restore, resize tepi, Aero Snap, dan maximize tidak
