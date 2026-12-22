@@ -1,6 +1,6 @@
 [package]
 name = "agy-host-rust"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2021"
 description = "Host Rust ringan pengganti Electron untuk core Antigravity (language_server) dari instalasi resmi"
 license = "MIT"

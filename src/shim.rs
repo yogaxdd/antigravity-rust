@@ -1362,8 +1362,9 @@ pub fn build_shim(config: &ShimConfig) -> String {
         title.textContent = "Rustivity — login macet di Chrome?";
         title.style.cssText = "font-weight:700;margin-bottom:4px";
         var hint = document.createElement("div");
-        hint.textContent = "Salin URL http://localhost:<port>/auth/callback?..." +
-          " dari address bar Chrome, tempel di sini.";
+        var enginePort = (window.__APP_CONFIG__ && window.__APP_CONFIG__.enginePort) || location.port || "?";
+        hint.textContent = "Port UI core: " + enginePort + ". Salin URL http://localhost:<port>/auth/callback?..." +
+          " dari address bar Chrome (varian /oauth/callback, /callback diterima), tempel di sini.";
         hint.style.cssText = "opacity:.85;margin-bottom:8px";
         var row = document.createElement("div");
         row.style.cssText = "display:flex;gap:6px;flex-wrap:wrap";
@@ -1433,6 +1434,13 @@ pub fn build_shim(config: &ShimConfig) -> String {
           loginScreen = true;
         }}
         if (/Sign Out|Your plan:/.test(text)) {{ signedIn = true; }}
+        if (/No Model Selected/.test(text)) {{
+          if (!window.__agyNoModelSent) {{
+            window.__agyNoModelSent = 1;
+            devlog("auth", "No Model Selected; akun belum siap");
+            ipc("auth:no-model");
+          }}
+        }}
         var m = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{{2,}}/);
         if (m && /Sign Out|Your plan:|Settings/.test(text)) {{
           signedIn = true; email = m[0];

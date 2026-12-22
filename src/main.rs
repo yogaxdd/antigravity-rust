@@ -54,6 +54,7 @@ mod cli;
 mod core;
 mod discord;
 mod log;
+mod oauth;
 mod profile;
 mod provision;
 mod shim;
@@ -118,6 +119,10 @@ enum UserEvent {
     SwitchAccount,
     SelectProfile(String),
     AddProfile(String),
+    AddGoogleAccount,
+    OAuthDone(Result<oauth::OAuthAccount, String>),
+    OAuthListening(u16),
+    AuthNoModel,
     DeleteProfile(String),
     ImportProfiles(String),
     ExportProfiles(String),
@@ -260,6 +265,8 @@ struct HostSettings {
     low_ram: bool,
     discord_rpc: bool,
     discord_client_id: String,
+    google_client_id: String,
+    google_client_secret: String,
 }
 
 pub const ZOOM_MIN: u32 = 50;
@@ -308,6 +315,14 @@ fn load_settings(data_dir: &std::path::Path) -> HostSettings {
                     saved
                 }
             }),
+        google_client_id: std::env::var("AGY_GOOGLE_CLIENT_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| parse_string_setting(&raw, "google_client_id")),
+        google_client_secret: std::env::var("AGY_GOOGLE_CLIENT_SECRET")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| parse_string_setting(&raw, "google_client_secret")),
     }
 }
 
@@ -341,13 +356,15 @@ fn parse_string_setting(raw: &str, key: &str) -> String {
 fn save_settings(data_dir: &std::path::Path, settings: HostSettings) {
     let _ = std::fs::create_dir_all(data_dir);
     let body = format!(
-        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}, \"zoom_percent\": {}, \"low_ram\": {}, \"discord_rpc\": {}, \"discord_client_id\": \"{}\"}}\n",
+        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}, \"zoom_percent\": {}, \"low_ram\": {}, \"discord_rpc\": {}, \"discord_client_id\": \"{}\", \"google_client_id\": \"{}\", \"google_client_secret\": \"{}\"}}\n",
         settings.close_to_tray,
         settings.integrated_titlebar,
         zoom_clamp(settings.zoom_percent),
         settings.low_ram,
         settings.discord_rpc,
-        settings.discord_client_id.replace(['\\', '"'], "")
+        settings.discord_client_id.replace(['\\', '"'], ""),
+        settings.google_client_id.replace(['\\', '"'], ""),
+        settings.google_client_secret.replace(['\\', '"'], "")
     );
     if let Err(e) = std::fs::write(data_dir.join("settings.json"), body) {
         host_log!("PERINGATAN: gagal menyimpan settings.json: {e}");
@@ -680,6 +697,11 @@ struct HostState {
     low_ram: bool,
     discord_rpc: bool,
     discord_client_id: String,
+    google_client_id: String,
+    google_client_secret: String,
+    oauth_running: bool,
+    switch_restarts: u8,
+    no_model_reported_generation: u64,
     discord: Option<discord::DiscordHandle>,
     /// Peringatan core/app asing dengan data sama (banner konflik
     /// conversation); None = bersih. Diperbarui sebelum tiap spawn.
@@ -723,6 +745,8 @@ impl HostState {
                 low_ram: self.low_ram,
                 discord_rpc: self.discord_rpc,
                 discord_client_id: self.discord_client_id.clone(),
+                google_client_id: self.google_client_id.clone(),
+                google_client_secret: self.google_client_secret.clone(),
             },
         );
     }
@@ -1074,9 +1098,7 @@ fn parse_auth_callback(raw: &str) -> Result<(u16, String), String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or("harus diawali http://localhost: atau http://127.0.0.1:")?;
-    let (authority, path_query) = rest
-        .split_once('/')
-        .ok_or("path /auth/callback tidak ada")?;
+    let (authority, path_query) = rest.split_once('/').ok_or("path callback tidak ada")?;
     if authority.contains('@') {
         return Err("userinfo tidak diizinkan".into());
     }
@@ -1094,8 +1116,15 @@ fn parse_auth_callback(raw: &str) -> Result<(u16, String), String> {
     let (path, query) = pq
         .split_once('?')
         .ok_or("query callback (state/code) tidak ada")?;
-    if path != "/auth/callback" || query.is_empty() {
-        return Err("path harus /auth/callback dengan query".into());
+    if !matches!(path, "/auth/callback" | "/oauth/callback" | "/callback") {
+        return Err(format!(
+            "path callback tidak dikenal: {path} (diterima /auth/callback, /oauth/callback, /callback; port terdeteksi {port})"
+        ));
+    }
+    if query.is_empty() || !(query.contains("code=") || query.contains("state=")) {
+        return Err(format!(
+            "query callback di path {path} port {port} harus berisi code/state"
+        ));
     }
     Ok((port, pq))
 }
@@ -1125,6 +1154,11 @@ fn forward_auth_callback(raw: &str) -> Result<u16, String> {
         .and_then(|v| v.parse().ok())
         .ok_or("respons core tidak dikenal")?;
     Ok(status)
+}
+
+/// Loop guard switch: maksimal 1 restart otomatis.
+fn switch_restart_allowed(restarts: u8) -> bool {
+    restarts < 1
 }
 
 fn main() {
@@ -1289,6 +1323,11 @@ fn main() {
         low_ram: args.low_ram || host_settings.low_ram,
         discord_rpc: host_settings.discord_rpc,
         discord_client_id: host_settings.discord_client_id.clone(),
+        google_client_id: host_settings.google_client_id.clone(),
+        google_client_secret: host_settings.google_client_secret.clone(),
+        oauth_running: false,
+        switch_restarts: 0,
+        no_model_reported_generation: 0,
         discord: None,
         conflict_warning: None,
         token_owner: initial_token_owner,
@@ -1393,6 +1432,10 @@ fn main() {
             } else if let Some(slug) = body.strip_prefix("profile:select:") {
                 host_log!("ipc profile:select slug={slug}");
                 let _ = ipc_proxy.send_event(UserEvent::SelectProfile(slug.to_string()));
+            } else if body == "profile:add-google" {
+                let _ = ipc_proxy.send_event(UserEvent::AddGoogleAccount);
+            } else if body == "auth:no-model" {
+                let _ = ipc_proxy.send_event(UserEvent::AuthNoModel);
             } else if let Some(name) = body.strip_prefix("profile:add:") {
                 let name = percent_decode(name);
                 host_log!("ipc profile:add nama={name:?}");
@@ -2036,6 +2079,88 @@ fn main() {
                 }
             },
 
+
+            Event::UserEvent(UserEvent::AddGoogleAccount) => {
+                if state.oauth_running {
+                    win::message_box_info("Rustivity — tambah akun Google", "Login Google sedang berjalan di browser. Selesaikan atau tunggu timeout 5 menit.");
+                    return;
+                }
+                state.oauth_running = true;
+                host_log!("tambah akun Google OAuth host dimulai (browser default, listener lokal host)");
+                let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some("Browser Google dibuka. Login akun yang mau ditambah, lalu balik ke Rustivity. UI Antigravity tidak perlu dibuka.")));
+                let oauth_proxy = proxy.clone();
+                let client_id = state.google_client_id.clone();
+                let client_secret = state.google_client_secret.clone();
+                let port_proxy = proxy.clone();
+                std::thread::spawn(move || {
+                    let result = oauth::add_account_google(&client_id, &client_secret, win::open_external, |port| {
+                        let _ = port_proxy.send_event(UserEvent::OAuthListening(port));
+                    });
+                    let _ = oauth_proxy.send_event(UserEvent::OAuthDone(result));
+                });
+            }
+            Event::UserEvent(UserEvent::OAuthListening(port)) => {
+                host_log!("listener callback OAuth host di 127.0.0.1:{port}/auth/callback");
+                let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some(&format!("Login Google dibuka. Listener callback Rustivity: http://127.0.0.1:{port}/auth/callback — selesaikan login di browser, lalu balik ke sini."))));
+            }
+            Event::UserEvent(UserEvent::OAuthDone(result)) => {
+                state.oauth_running = false;
+                match result {
+                    Ok(account) => {
+                        // Buat/update profil dari email, simpan vault DPAPI.
+                        let existing = state.store.profiles.iter().find(|p| p.email.eq_ignore_ascii_case(&account.email)).cloned();
+                        let profile = match existing {
+                            Some(p) => p,
+                            None => {
+                                let base = account.email.split('@').next().unwrap_or("akun-google");
+                                match state.store.add(base) {
+                                    Ok(mut p) => { p.email = account.email.clone(); state.store.set_email(&p.slug, &account.email); p }
+                                    Err(e) => {
+                                        let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some(&format!("Login Google berhasil tapi profil gagal dibuat: {e}"))));
+                                        return;
+                                    }
+                                }
+                            }
+                        };
+                        let vault_file = vault::vault_path(&state.data_dir, &profile.slug);
+                        let saved = vault_file.as_ref().map(|path| vault::save_account_vault(path, &vault::AccountVault { email: account.email.clone(), refresh_token: account.refresh_token.clone(), core_token_b64: String::new() }, vault::dpapi_encrypt));
+                        match saved {
+                            Some(Ok(())) => {
+                                state.store.set_email(&profile.slug, &account.email);
+                                state.save_store();
+                                sync_tray_accounts(&state);
+                                host_log!("akun Google tersimpan ke vault slug={} (email/token tidak di-log)", profile.slug);
+                                let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some("Akun Google tersimpan. Klik akunnya untuk switch; core di-restart sekali.")));
+                            }
+                            _ => {
+                                let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some("Login Google berhasil tapi vault gagal disimpan. Cek log host.")));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        host_log!("tambah akun Google gagal: {e}");
+                        let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some(&format!("Tambah akun Google gagal: {e}"))));
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::AuthNoModel) => {
+                // Loop guard: UI masuk tapi No Model Selected =
+                // belum siap. Maksimal 1 restart otomatis per switch,
+                // sesudah itu account manager + error jelas.
+                if state.no_model_reported_generation == state.generation {
+                    return;
+                }
+                state.no_model_reported_generation = state.generation;
+                host_log!("UI core No Model Selected; akun {} belum siap", state.current.slug);
+                if switch_restart_allowed(state.switch_restarts) {
+                    state.switch_restarts += 1;
+                    state.stop_core(&allowed);
+                    start_current!();
+                } else {
+                    state.stop_core(&allowed);
+                    let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some("Akun ini masuk tapi model tidak siap (No Model Selected) sesudah 1 restart. Loop dihentikan. Coba switch akun lain, tambah akun Google, atau import JSON token yang valid.")));
+                }
+            }
             Event::UserEvent(UserEvent::ExportProfiles(which)) => {
                 // Export token: konfirmasi keras, dialog simpan,
                 // nilai token tidak pernah masuk log.
@@ -2377,7 +2502,7 @@ fn main() {
                         "PERINGATAN: akun baru {} langsung signed-in tanpa layar login; sesi lama ditolak, clear token + restart core",
                         state.current.slug
                     );
-                    if state.fresh_clear_retries < 2 {
+                    if state.fresh_clear_retries < 1 {
                         state.fresh_clear_retries += 1;
                         state.stop_core(&allowed);
                         state.token_owner = String::new();
@@ -2409,6 +2534,7 @@ fn main() {
                 state.ui_login_screen = false;
                 state.awaiting_login = false;
                 state.fresh_clear_retries = 0;
+                state.switch_restarts = 0;
                 if email.contains('@') && email.len() <= 254 {
                     state.signed_in_email = email.clone();
                     // Email kartu hanya berubah bila login baru
@@ -3001,5 +3127,25 @@ mod tests {
             percent_decode(&percent_encode("Akun é / kedua")),
             "Akun é / kedua"
         );
+    }
+
+    #[test]
+    fn switch_loop_guard_max_one_restart() {
+        assert!(switch_restart_allowed(0));
+        assert!(!switch_restart_allowed(1));
+        assert!(!switch_restart_allowed(2));
+    }
+
+    #[test]
+    fn callback_path_variants_and_port_in_error() {
+        for path in ["/auth/callback", "/oauth/callback", "/callback"] {
+            let (port, pq) =
+                parse_auth_callback(&format!("http://localhost:54321{path}?code=dummy&state=x"))
+                    .unwrap();
+            assert_eq!(port, 54321);
+            assert!(pq.starts_with(path));
+        }
+        let err = parse_auth_callback("http://localhost:54321/lain?code=rahasia").unwrap_err();
+        assert!(err.contains("/lain") && err.contains("54321") && !err.contains("rahasia"));
     }
 }

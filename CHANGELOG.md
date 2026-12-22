@@ -1,5 +1,22 @@
 # Changelog AgyHost
 
+## v0.4.7 — 22 Des 2026
+
+- **Loop switch dihentikan**: switch/tambah akun maksimal 1 restart
+  otomatis. UI masuk tapi "No Model Selected" dianggap belum siap;
+  sesudah 1 restart tetap begitu, host berhenti di account manager
+  dengan error jelas, tidak splash pindah berulang.
+- **Tambah akun Google ala 9router**: tombol di account manager
+  membuka OAuth Google di browser default dengan listener callback
+  lokal host sendiri, menukar code jadi refresh_token, mengambil
+  email userinfo, menyimpan vault DPAPI. UI Antigravity tidak perlu
+  dibuka. Parameter client_id/scopes/PKCE terbukti dari REA host
+  resmi; client secret tidak di-hardcode — bila Google menolak
+  tukar token, isi `google_client_secret` (opsional
+  `google_client_id`) di settings.json AgyHost atau env
+  `AGY_GOOGLE_CLIENT_SECRET`. Import/export JSON tetap. Callback manual menerima /auth/callback, /oauth/callback, dan /callback; port terdeteksi ditampilkan.
+- Chat/project tidak disentuh.
+
 ## v0.4.6 — 22 Des 2026
 
 - **Tambah akun benar-benar sampai layar login**: pembersihan sesi

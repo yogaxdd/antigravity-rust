@@ -149,6 +149,9 @@ window.__agyHostPage = (function () {
     sendCallback: function () {
       var el = document.getElementById('agy-callback-url');
       var url = (el.value || '').trim();
+      var m = url.match(/^http:\/\/(?:localhost|127\.0\.0\.1):(\d+)\/(?:auth\/callback|oauth\/callback|callback)(?:\?|$)/);
+      var info = document.getElementById('agy-callback-port');
+      if (info) { info.textContent = m ? ('Port callback terdeteksi: ' + m[1]) : 'Port callback belum terdeteksi dari URL.'; }
       if (!url) { el.focus(); return; }
       el.value = '';
       agyIpc('auth:callback:' + encodeURIComponent(url));
@@ -316,8 +319,10 @@ yang diganti hanya token-nya, lalu core di-restart.</div>
        onkeydown="if(event.key==='Enter')window.__agyHostPage.addProfile()">
 <button onclick="window.__agyHostPage.addProfile()">Tambah akun</button>
 </div>
-<div class="hint">Akun baru langsung masuk layar login core. Login Google di Chrome
-yang terbuka, lalu kembali ke Rustivity dan klik Continue.</div>
+<div class="btn-row" style="justify-content:flex-start"><button onclick="window.__agyHostPage.ipc('profile:add-google')">Tambah akun Google</button></div>
+<div class="hint">Cara ala 9router: login Google di browser default lewat host Rustivity,
+tanpa membuka UI Antigravity. Akun tersimpan ke vault, switch tinggal klik.
+Tambah akun manual di atas tetap masuk layar login core.</div>
 <div class="hint">Import JSON Antigravity Tools (email + refresh_token):<br>
 <input type="file" accept=".json,application/json" onchange="window.__agyHostPage.importProfiles(this)"></div></div>
 <div class="section"><div class="section-title">Callback login localhost</div>
@@ -328,8 +333,10 @@ yang terbuka, lalu kembali ke Rustivity dan klik Continue.</div>
 <button onclick="window.__agyHostPage.sendCallback()">Kirim callback</button>
 </div>
 <div class="hint">Kalau Chrome gagal membuka halaman sesudah login, salin URL
-<b>http://localhost:&lt;port&gt;/auth/callback?...</b> dari address bar Chrome,
-tempel di sini. URL tidak disimpan dan tidak dicatat ke log.</div></div>
+<b>http://localhost:&lt;port&gt;/auth/callback?...</b> dari address bar Chrome
+(varian /oauth/callback dan /callback juga diterima), tempel di sini.
+<span id="agy-callback-port">Port callback terdeteksi dari URL yang ditempel.</span>
+URL tidak disimpan dan tidak dicatat ke log.</div></div>
 {PAGE_SCRIPT}"#
         ),
     )
@@ -452,6 +459,7 @@ mod tests {
         assert!(html.contains("Akun &lt;Kedua&gt;"));
         assert!(html.contains("profile:delete:"));
         assert!(html.contains("Tambah akun"));
+        assert!(html.contains("Tambah akun Google"));
         // Kartu akun: badge aktif/terakhir + status login + tombol.
         assert!(html.contains("Aktif"));
         assert!(html.contains("Terakhir dipakai"));

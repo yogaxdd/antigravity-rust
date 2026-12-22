@@ -1,0 +1,369 @@
+//! Add account OAuth host ala 9router/Antigravity Manager (v0.4.7).
+//! Host membuka OAuth Google di browser default, listener callback
+//! lokal host sendiri menerima code, menukar jadi refresh_token,
+//! ambil email userinfo, simpan vault DPAPI. Tanpa membuka UI core.
+//!
+//! Parameter terbukti dari REA host resmi
+//! (dist/remote/signInUrls.js): client_id personal Antigravity,
+//! scopes LS + aicode, prompt=consent, access_type=offline, PKCE
+//! S256, redirect loopback /auth/callback. Client SECRET tidak
+//! terbukti publik dari core, jadi tidak di-hardcode: token exchange
+//! dicoba PKCE saja; bila Google menolak, user isi
+//! google_client_secret (dan opsional google_client_id) di
+//! settings.json / env. Code/token tidak pernah di-log.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::time::{Duration, Instant};
+
+pub const DEFAULT_CLIENT_ID: &str =
+    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+pub const SCOPES: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs https://www.googleapis.com/auth/aicode openid";
+pub const CALLBACK_PATH: &str = "/auth/callback";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthAccount {
+    pub email: String,
+    pub refresh_token: String,
+}
+
+fn percent_encode(raw: &str) -> String {
+    let mut out = String::new();
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn b64url(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let n = chunk.len();
+        let mut v = [0u8; 3];
+        v[..n].copy_from_slice(chunk);
+        let x = ((v[0] as u32) << 16) | ((v[1] as u32) << 8) | v[2] as u32;
+        out.push(T[(x >> 18) as usize & 63] as char);
+        out.push(T[(x >> 12) as usize & 63] as char);
+        if n > 1 {
+            out.push(T[(x >> 6) as usize & 63] as char);
+        }
+        if n > 2 {
+            out.push(T[x as usize & 63] as char);
+        }
+    }
+    out
+}
+
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Random lokal dari waktu nanos + pid + alamat, di-hash SHA-256.
+/// Cukup untuk state/verifier sekali pakai di loopback.
+fn random_token(label: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seed = format!(
+        "{label}:{}:{nanos}:{:p}",
+        std::process::id(),
+        &label as *const _
+    );
+    crate::update::sha256_hex(seed.as_bytes())
+}
+
+pub fn pkce_challenge(verifier: &str) -> String {
+    b64url(&hex_bytes(&crate::update::sha256_hex(verifier.as_bytes())))
+}
+
+pub fn auth_url(client_id: &str, redirect_uri: &str, state: &str, challenge: &str) -> String {
+    format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&state={}&code_challenge={}&code_challenge_method=S256",
+        percent_encode(client_id),
+        percent_encode(redirect_uri),
+        percent_encode(SCOPES),
+        percent_encode(state),
+        percent_encode(challenge),
+    )
+}
+
+/// Parse request line callback dummy/nyata. State wajib sama.
+pub fn parse_callback_request(request: &str, expected_state: &str) -> Result<String, String> {
+    let line = request.lines().next().ok_or("request callback kosong")?;
+    let target = line
+        .split_whitespace()
+        .nth(1)
+        .ok_or("target callback tidak ada")?;
+    let (path, query) = target.split_once('?').ok_or("query callback tidak ada")?;
+    if path != CALLBACK_PATH {
+        return Err("path callback salah".into());
+    }
+    let mut code = String::new();
+    let mut state = String::new();
+    let mut error = String::new();
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        match k {
+            "code" => code = percent_decode(v),
+            "state" => state = percent_decode(v),
+            "error" => error = percent_decode(v),
+            _ => {}
+        }
+    }
+    if !error.is_empty() {
+        return Err(format!("Google menolak login: {error}"));
+    }
+    if state != expected_state {
+        return Err("state callback tidak sama (kemungkinan callback basi)".into());
+    }
+    if code.is_empty() {
+        return Err("code callback kosong".into());
+    }
+    Ok(code)
+}
+
+fn json_string(raw: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let pos = raw.find(&needle)?;
+    let rest = raw[pos + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    out.push(match n {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        other => other,
+                    });
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+/// POST/GET via curl.exe; body/header rahasia lewat config stdin,
+/// bukan argumen proses. Respons tidak di-log pemanggil.
+fn curl_config(config: &str) -> Result<String, String> {
+    use std::process::Stdio;
+    let mut child = crate::win::hidden_command("curl.exe")
+        .args(["-sS", "--max-time", "30", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl.exe tidak bisa jalan: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("stdin curl tertutup")?
+        .write_all(config.as_bytes())
+        .map_err(|e| format!("gagal kirim config curl: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("curl gagal: {e}"))?;
+    let body = String::from_utf8_lossy(&out.stdout).into_owned();
+    if body.trim().is_empty() {
+        return Err(format!(
+            "Google tidak membalas (curl status {})",
+            out.status
+        ));
+    }
+    Ok(body)
+}
+
+fn curl_escape(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn exchange_code(
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+) -> Result<(String, String), String> {
+    let mut form = format!(
+        "code={}&client_id={}&redirect_uri={}&grant_type=authorization_code&code_verifier={}",
+        percent_encode(code),
+        percent_encode(client_id),
+        percent_encode(redirect_uri),
+        percent_encode(verifier),
+    );
+    if !client_secret.trim().is_empty() {
+        form.push_str(&format!(
+            "&client_secret={}",
+            percent_encode(client_secret.trim())
+        ));
+    }
+    let config = format!(
+        "url = \"https://oauth2.googleapis.com/token\"\nrequest = \"POST\"\nheader = \"Content-Type: application/x-www-form-urlencoded\"\ndata = \"{}\"\n",
+        curl_escape(&form)
+    );
+    let body = curl_config(&config)?;
+    if let Some(err) = json_string(&body, "error") {
+        let desc = json_string(&body, "error_description").unwrap_or_default();
+        return Err(format!(
+            "tukar code ke token ditolak Google ({err} {desc}). Bila ini soal client_secret, isi google_client_secret di settings.json AgyHost (dari OAuth client milikmu) lalu coba lagi; import JSON tetap bisa dipakai."
+        ));
+    }
+    let access = json_string(&body, "access_token").ok_or("access_token tidak ada di respons")?;
+    let refresh = json_string(&body, "refresh_token").ok_or(
+        "refresh_token tidak diberikan Google; coba lagi dan setujui consent sampai selesai",
+    )?;
+    Ok((access, refresh))
+}
+
+fn fetch_email(access_token: &str) -> Result<String, String> {
+    let config = format!(
+        "url = \"https://www.googleapis.com/oauth2/v2/userinfo\"\nheader = \"Authorization: Bearer {}\"\n",
+        curl_escape(access_token)
+    );
+    let body = curl_config(&config)?;
+    json_string(&body, "email").ok_or_else(|| "email userinfo tidak ada".to_string())
+}
+
+/// Jalankan add account OAuth host. `open_url` membuka browser
+/// default. Listener loopback sekali pakai, timeout 5 menit.
+pub fn add_account_google(
+    client_id: &str,
+    client_secret: &str,
+    open_url: impl Fn(&str) -> bool,
+    on_listening: impl Fn(u16),
+) -> Result<OAuthAccount, String> {
+    let client_id = if client_id.trim().is_empty() {
+        DEFAULT_CLIENT_ID
+    } else {
+        client_id.trim()
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|e| format!("listener callback lokal gagal: {e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("listener callback gagal: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("port callback tidak diketahui: {e}"))?
+        .port();
+    on_listening(port);
+    let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
+    let state = random_token("state");
+    let verifier = random_token("verifier");
+    let url = auth_url(client_id, &redirect_uri, &state, &pkce_challenge(&verifier));
+    if !open_url(&url) {
+        return Err("browser default tidak bisa dibuka untuk login Google".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let code = loop {
+        if Instant::now() > deadline {
+            return Err("login Google timeout 5 menit; klik Tambah akun Google lagi".into());
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                match parse_callback_request(&request, &state) {
+                    Ok(code) => {
+                        let page = "<!doctype html><title>Rustivity</title><body style=\"font-family:system-ui;background:#160708;color:#fff7f2;text-align:center;padding:48px\"><h1>Login diterima</h1><p>Balik ke Rustivity, akunmu sedang disimpan.</p></body>";
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            page.len(),
+                            page
+                        );
+                        break code;
+                    }
+                    Err(e) => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        if request.contains(CALLBACK_PATH) {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(e) => return Err(format!("listener callback gagal: {e}")),
+        }
+    };
+    let (access, refresh) =
+        exchange_code(client_id, client_secret, &code, &verifier, &redirect_uri)?;
+    let email = fetch_email(&access)?;
+    Ok(OAuthAccount {
+        email,
+        refresh_token: refresh,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth_url_pkce_and_scopes() {
+        let url = auth_url(
+            DEFAULT_CLIENT_ID,
+            "http://127.0.0.1:12345/auth/callback",
+            "state-dummy",
+            &pkce_challenge("verifier-dummy"),
+        );
+        assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("access_type=offline"));
+        assert!(url.contains("prompt=consent"));
+        assert!(url.contains("aicode"));
+        assert!(!url.contains("client_secret"));
+    }
+
+    #[test]
+    fn callback_parse_dummy_state_guard() {
+        let req = "GET /auth/callback?code=dummy%2Fcode&state=abc HTTP/1.1\r\nHost: x\r\n\r\n";
+        assert_eq!(parse_callback_request(req, "abc").unwrap(), "dummy/code");
+        assert!(parse_callback_request(req, "beda").is_err());
+        assert!(parse_callback_request(
+            "GET /auth/callback?error=access_denied&state=abc HTTP/1.1\r\n\r\n",
+            "abc"
+        )
+        .is_err());
+    }
+}

@@ -471,3 +471,19 @@ antigravity/jetski/gemini. Folder brain/projects/conversations/
 workspace/settings/chat **tidak disentuh**; file yang dibersihkan
 dibackup ke `%LOCALAPPDATA%\AgyHost\session-backup\<epoch>` dan
 nama file-nya tercatat di log host. Vault token akun lama aman.
+
+
+## Tambah akun Google (v0.4.7)
+
+Di account manager (Ctrl+Shift+A) klik **Tambah akun Google**:
+browser default membuka login Google, callback diterima listener
+lokal Rustivity, akun tersimpan ke vault DPAPI, switch tinggal klik
+akunnya. UI Antigravity tidak perlu dibuka untuk tambah akun.
+
+Bila tukar code ke token ditolak Google soal client_secret, isi
+`google_client_secret` (dan opsional `google_client_id`) di
+`%LOCALAPPDATA%\AgyHost\settings.json` dari OAuth client milikmu,
+atau env `AGY_GOOGLE_CLIENT_SECRET`. Import/export JSON email +
+refresh_token tetap tersedia. Switch yang modelnya tidak siap
+("No Model Selected") berhenti sesudah maksimal 1 restart otomatis
+di account manager, tidak looping.
