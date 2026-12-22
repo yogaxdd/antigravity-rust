@@ -67,6 +67,7 @@ enum UserEvent {
     AddProfile(String),
     DeleteProfile(String),
     ProvisionDownload,
+    WindowControl(String),
 }
 
 /// Origin core yang boleh dinavigasi top-level; diisi setelah probe
@@ -634,6 +635,11 @@ fn main() {
             let body = request.body().clone();
             if let Some(url) = body.strip_prefix("openUrl:") {
                 open_external_checked(url);
+            } else if let Some(action) = body.strip_prefix("window:") {
+                let _ = ipc_proxy.send_event(UserEvent::WindowControl(action.to_string()));
+            } else if body == "openSettings:notifications" {
+                host_log!("buka pengaturan notifikasi Windows");
+                win::open_external("ms-settings:notifications");
             } else if body == "openSettings:mic" {
                 host_log!("buka pengaturan privasi mikrofon Windows");
                 win::open_external("ms-settings:privacy-microphone");
@@ -1207,6 +1213,34 @@ fn main() {
                     }
                 }
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::WindowControl(action)) => {
+                // electronNative window controls dari UI core.
+                host_log!("window control dari UI: {action}");
+                match action.as_str() {
+                    "minimize" => window.set_minimized(true),
+                    "maximize" => window.set_maximized(true),
+                    "unmaximize" => window.set_maximized(false),
+                    "toggleDevTools" => webview.open_devtools(),
+                    "close" => {
+                        if state.close_to_tray && tray_icon.is_some() {
+                            window.set_visible(false);
+                        } else {
+                            state.stop_core(&allowed);
+                            drop(tray_icon.take());
+                            *control_flow = ControlFlow::Exit;
+                        }
+                    }
+                    "relaunch" => {
+                        state.stop_core(&allowed);
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe).spawn();
+                        }
+                        drop(tray_icon.take());
+                        *control_flow = ControlFlow::Exit;
+                    }
+                    _ => host_log!("window control tidak dikenal: {action}"),
+                }
             }
             Event::UserEvent(UserEvent::Tray(action)) => match action {
                 tray::TrayAction::Show => {

@@ -14,6 +14,24 @@
   DOMContentLoaded/load, dan cek 5 detik jumlah child body + panjang
   teks UI — membedakan UI crash vs RPC gagal. Semua baris devlog
   juga diteruskan ke log host via ipc (dibatasi 2000 char/baris).
+- **Fix akar layar hitam: bentuk bridge shim disamakan preload
+  resmi** (bukti devtools Yoga di v0.2.3: auth signed_in, network
+  200, websocket 101, tapi console `this.bridge.getItems is not a
+  function` + `a.onStateChanged is not a function`). Bentuk resmi
+  dari REA `asar-out/dist/preload.js` (Antigravity 2.40.0):
+  `nativeStorage` kini `{getItems, updateItems, onChanged}` berbasis
+  satu JSON object per profil di localStorage (null = hapus,
+  onChanged menerima changes, return unsubscribe);
+  `electronUpdater` kini `{onStateChanged, applyUpdate,
+  quitAndInstall, checkForUpdates, getState}` semua Promise dengan
+  state `{type:"idle"}` jujur (update host lewat banner Releases).
+  Bridge lain ditambah bentuk resminya: `nativeNotifications`,
+  `dialog` (resolve canceled), `logs`, `deepLink`, `agent`,
+  `extensions`, `ide`, `wsl`, `sshRemote`, `agyComputerPreview`,
+  dan `electronNative` (minimize/maximize/unmaximize/close/
+  toggleDevTools/openExternal/relaunch diteruskan ke host via ipc;
+  sisanya stub log devlog + resolve nilai aman). Tidak ada lagi
+  fungsi bridge yang throw "is not a function".
 - Tray tambah **Buka log host** (membuka
   `%LOCALAPPDATA%\AgyHost\logs\agy-host.log`) dan **DevTools**
   (wry `open_devtools` saat runtime; devtools WebView2 kini selalu

@@ -337,37 +337,182 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }})
   }});
 
-  // Sebagian UI mencari "native storage bridge" saat init. Sediakan
-  // bentuk sinkron di atas localStorage bila belum ada; jangan timpa
-  // bridge asli bila core/UI sudah menyediakannya sendiri.
-  if (!window.nativeStorage) {{
-    window.nativeStorage = window.__AGY_HOST__.storage;
+  // ---- Bridge bentuk resmi preload Electron (REA Antigravity 2.40) ----
+  // Bukti devtools LOQ v0.2.3: UI crash karena bridge shim lama salah
+  // bentuk ("this.bridge.getItems is not a function",
+  // "a.onStateChanged is not a function") padahal auth/network sehat.
+  // Di bawah ini bentuknya persis preload resmi; yang belum bisa
+  // diimplementasikan host Rust resolve nilai aman + log devlog,
+  // tidak pernah throw "is not a function".
+  function __agyStub(name, value) {{
+    return function () {{
+      devlog("bridge-stub", name + " dipanggil; host Rust belum mendukung, resolve nilai aman");
+      return Promise.resolve(value);
+    }};
+  }}
+  function __agySubscribe(name) {{
+    return function (callback) {{
+      devlog("bridge", name + " didaftarkan");
+      return function () {{}};
+    }};
   }}
 
-  // Update AgyHost sendiri diurus host lewat banner GitHub Releases,
-  // bukan bridge Electron ini. Jawaban jujur: tidak ada update lewat
-  // jalur ini; update core Antigravity tetap lewat installer resmi.
-  if (!window.electronUpdater) {{
-    var noUpdater = function (name) {{
-      return function () {{
-        hostLog("electronUpdater." + name + " dipanggil; update host lewat banner Releases, bridge ini no-op");
-        return Promise.resolve({{ available: false, reason: "agy-host-rust-no-updater" }});
-      }};
-    }};
-    window.electronUpdater = Object.freeze({{
-      checkForUpdates: noUpdater("checkForUpdates"),
-      downloadUpdate: noUpdater("downloadUpdate"),
-      quitAndInstall: noUpdater("quitAndInstall"),
-      onUpdateAvailable: function () {{
-        hostLog("electronUpdater.onUpdateAvailable didaftarkan; tidak akan pernah dipanggil host");
-        return function () {{}};
-      }},
-      onUpdateDownloaded: function () {{
-        hostLog("electronUpdater.onUpdateDownloaded didaftarkan; tidak akan pernah dipanggil host");
-        return function () {{}};
-      }}
-    }});
+  // nativeStorage resmi: getItems() -> Promise<object semua item>,
+  // updateItems(changes) merge (null = hapus), onChanged(cb) ->
+  // unsubscribe, cb menerima changes. Di sini satu JSON object per
+  // profil di localStorage WebView2.
+  var __agyStorageKey = "agyhost:nativeStorage:" + __agyProfileSlug;
+  var __agyStorageCallbacks = [];
+  function __agyStorageRead() {{
+    try {{
+      var raw = window.localStorage.getItem(__agyStorageKey);
+      var parsed = raw ? JSON.parse(raw) : {{}};
+      return parsed && typeof parsed === "object" ? parsed : {{}};
+    }} catch (e) {{ return {{}}; }}
   }}
+  window.nativeStorage = Object.freeze({{
+    getItems: function () {{ return Promise.resolve(__agyStorageRead()); }},
+    updateItems: function (changes) {{
+      try {{
+        var items = __agyStorageRead();
+        Object.keys(changes || {{}}).forEach(function (key) {{
+          if (changes[key] === null) {{ delete items[key]; }}
+          else {{ items[key] = changes[key]; }}
+        }});
+        window.localStorage.setItem(__agyStorageKey, JSON.stringify(items));
+        __agyStorageCallbacks.slice().forEach(function (cb) {{
+          try {{ cb(changes); }} catch (e) {{ devlog("nativeStorage", "onChanged callback error: " + e); }}
+        }});
+      }} catch (e) {{ devlog("nativeStorage", "updateItems gagal: " + e); }}
+      return Promise.resolve();
+    }},
+    onChanged: function (callback) {{
+      __agyStorageCallbacks.push(callback);
+      return function () {{
+        var i = __agyStorageCallbacks.indexOf(callback);
+        if (i >= 0) {{ __agyStorageCallbacks.splice(i, 1); }}
+      }};
+    }}
+  }});
+
+  // electronUpdater resmi: onStateChanged(cb) -> unsubscribe,
+  // applyUpdate/quitAndInstall/checkForUpdates/getState semua Promise,
+  // state berbentuk {{type:"idle"}}. Update AgyHost sendiri diurus
+  // banner GitHub Releases host, bukan bridge ini; jawab jujur idle.
+  var __agyUpdaterState = {{ type: "idle" }};
+  var __agyUpdaterCallbacks = [];
+  function __agyUpdaterNoop(name) {{
+    return function () {{
+      devlog("electronUpdater", name + " dipanggil; update host lewat banner Releases, state tetap idle");
+      return Promise.resolve(__agyUpdaterState);
+    }};
+  }}
+  window.electronUpdater = Object.freeze({{
+    onStateChanged: function (callback) {{
+      __agyUpdaterCallbacks.push(callback);
+      return function () {{
+        var i = __agyUpdaterCallbacks.indexOf(callback);
+        if (i >= 0) {{ __agyUpdaterCallbacks.splice(i, 1); }}
+      }};
+    }},
+    applyUpdate: __agyUpdaterNoop("applyUpdate"),
+    quitAndInstall: __agyUpdaterNoop("quitAndInstall"),
+    checkForUpdates: __agyUpdaterNoop("checkForUpdates"),
+    getState: function () {{ return Promise.resolve(__agyUpdaterState); }}
+  }});
+
+  window.nativeNotifications = Object.freeze({{
+    send: __agyStub("nativeNotifications.send", undefined),
+    openSystemPreferences: function () {{
+      ipc("openSettings:notifications");
+      return Promise.resolve();
+    }},
+    onClicked: __agySubscribe("nativeNotifications.onClicked")
+  }});
+  window.dialog = Object.freeze({{
+    showOpenDialog: __agyStub("dialog.showOpenDialog", {{ canceled: true, filePaths: [] }}),
+    showOpenMultipleFolderDialog: __agyStub("dialog.showOpenMultipleFolderDialog", {{ canceled: true, filePaths: [] }})
+  }});
+  window.logs = Object.freeze({{
+    getElectronLogs: function () {{
+      devlog("logs", "getElectronLogs dipanggil; log host ada di tray Buka log host");
+      return Promise.resolve(__agyDevlogLines.slice());
+    }}
+  }});
+  window.deepLink = Object.freeze({{
+    onDeepLink: __agySubscribe("deepLink.onDeepLink"),
+    getStoredDeepLink: __agyStub("deepLink.getStoredDeepLink", null)
+  }});
+  window.agent = Object.freeze({{
+    updateActiveAgentCount: function (count) {{
+      devlog("agent", "updateActiveAgentCount=" + count);
+      return Promise.resolve();
+    }}
+  }});
+  window.extensions = Object.freeze({{
+    sendAuthorities: __agyStub("extensions.sendAuthorities", undefined)
+  }});
+  window.ide = Object.freeze({{
+    isInstalled: __agyStub("ide.isInstalled", false)
+  }});
+  window.wsl = Object.freeze({{
+    getState: __agyStub("wsl.getState", {{ available: false, distros: [] }}),
+    connect: __agyStub("wsl.connect", {{ ok: false, message: "WSL belum didukung AgyHost" }})
+  }});
+  window.sshRemote = Object.freeze({{
+    kind: "local",
+    getState: __agyStub("sshRemote.getState", {{ available: false }}),
+    listHosts: __agyStub("sshRemote.listHosts", []),
+    chooseConfigFile: __agyStub("sshRemote.chooseConfigFile", null),
+    forgetRecentHost: __agyStub("sshRemote.forgetRecentHost", undefined),
+    connect: __agyStub("sshRemote.connect", {{ ok: false, code: "UNSUPPORTED", message: "SSH remote belum didukung AgyHost" }})
+  }});
+  window.agyComputerPreview = Object.freeze({{
+    open: __agyStub("agyComputerPreview.open", null),
+    answer: __agyStub("agyComputerPreview.answer", undefined),
+    renew: __agyStub("agyComputerPreview.renew", undefined),
+    close: __agyStub("agyComputerPreview.close", undefined),
+    getActive: __agyStub("agyComputerPreview.getActive", null),
+    onActive: __agySubscribe("agyComputerPreview.onActive")
+  }});
+
+  // electronNative resmi: window controls diteruskan ke host via ipc,
+  // sisanya stub jujur resolve nilai aman.
+  function __agyWindowControl(action) {{
+    return function () {{
+      ipc("window:" + action);
+      return Promise.resolve();
+    }};
+  }}
+  window.electronNative = Object.freeze({{
+    getZoomLevel: function () {{ return 1; }},
+    getPathForFile: function (file) {{ return (file && file.path) || ""; }},
+    setTitleBarOverlay: __agyStub("electronNative.setTitleBarOverlay", undefined),
+    minimize: __agyWindowControl("minimize"),
+    maximize: __agyWindowControl("maximize"),
+    unmaximize: __agyWindowControl("unmaximize"),
+    isMaximized: function () {{ return Promise.resolve(false); }},
+    onMaximizedChange: __agySubscribe("electronNative.onMaximizedChange"),
+    close: __agyWindowControl("close"),
+    toggleDevTools: __agyWindowControl("toggleDevTools"),
+    zoomIn: function () {{ devlog("bridge-stub", "electronNative.zoomIn belum didukung"); }},
+    zoomOut: function () {{ devlog("bridge-stub", "electronNative.zoomOut belum didukung"); }},
+    resetZoom: function () {{ devlog("bridge-stub", "electronNative.resetZoom belum didukung"); }},
+    openExternal: function (url) {{
+      ipc("openUrl:" + String(url || ""));
+      return Promise.resolve();
+    }},
+    relaunchApp: __agyWindowControl("relaunch"),
+    revealInFilePicker: function (path) {{
+      devlog("bridge-stub", "electronNative.revealInFilePicker belum didukung: " + path);
+      return Promise.resolve();
+    }},
+    getDefaultDownloadDirectory: __agyStub("electronNative.getDefaultDownloadDirectory", __agyHome),
+    showContextMenu: __agyStub("electronNative.showContextMenu", null),
+    closeContextMenu: __agyStub("electronNative.closeContextMenu", undefined),
+    listChromeProfiles: __agyStub("electronNative.listChromeProfiles", []),
+    scriptJailProtocol: 0
+  }});
 
   // Mic: teruskan ke izin WebView2/Windows apa adanya, jangan klaim
   // "granted" sebelum user benar-benar mengizinkan.
@@ -453,7 +598,6 @@ mod tests {
         assert!(shim.contains("window.location.port"));
         assert!(!shim.contains("https://127.0.0.1"));
         assert!(shim.contains(r"C:\\Users\\Yoga"));
-        assert!(shim.contains("agy-host-rust-no-updater"));
         assert!(shim.contains("switchAccount:"));
         assert!(shim.contains("#agyhost="));
         // app_config wajib memakai nilai runtime per-spawn, bukan statis:
@@ -475,5 +619,16 @@ mod tests {
         assert!(shim.contains("XMLHttpRequest.prototype.open"));
         assert!(shim.contains("cek-ui-5dtk"));
         assert!(shim.contains("Salin"));
+        // Bentuk bridge resmi preload (bukti devtools LOQ v0.2.3).
+        assert!(shim.contains("getItems: function"));
+        assert!(shim.contains("updateItems: function"));
+        assert!(shim.contains("onChanged: function"));
+        assert!(shim.contains("onStateChanged: function"));
+        assert!(shim.contains("getState: function"));
+        assert!(shim.contains("window.nativeNotifications"));
+        assert!(shim.contains("window.dialog"));
+        assert!(shim.contains("window.deepLink"));
+        assert!(shim.contains("window.electronNative"));
+        assert!(shim.contains("window.agyComputerPreview"));
     }
 }
