@@ -323,7 +323,7 @@ yang diganti hanya token-nya, lalu core di-restart.</div>
 <div class="hint">Cara ala 9router: login Google di browser default lewat host Rustivity,
 tanpa membuka UI Antigravity. Akun tersimpan ke vault, switch tinggal klik.
 Tambah akun manual di atas tetap masuk layar login core.</div>
-<div class="hint">Import JSON Antigravity Tools (email + refresh_token):<br>
+<div class="hint">Import JSON Antigravity Tools / 9router (email + refresh_token/refreshToken):<br>
 <input type="file" accept=".json,application/json" onchange="window.__agyHostPage.importProfiles(this)"></div></div>
 <div class="section"><div class="section-title">Callback login localhost</div>
 <div class="add-row">

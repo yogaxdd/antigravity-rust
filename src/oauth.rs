@@ -357,11 +357,11 @@ mod tests {
 
     #[test]
     fn callback_parse_dummy_state_guard() {
-        let req = "GET /auth/callback?code=dummy%2Fcode&state=abc HTTP/1.1\r\nHost: x\r\n\r\n";
+        let req = "GET /callback?code=dummy%2Fcode&state=abc HTTP/1.1\r\nHost: x\r\n\r\n";
         assert_eq!(parse_callback_request(req, "abc").unwrap(), "dummy/code");
         assert!(parse_callback_request(req, "beda").is_err());
         assert!(parse_callback_request(
-            "GET /auth/callback?error=access_denied&state=abc HTTP/1.1\r\n\r\n",
+            "GET /callback?error=access_denied&state=abc HTTP/1.1\r\n\r\n",
             "abc"
         )
         .is_err());

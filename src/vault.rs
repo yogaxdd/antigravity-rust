@@ -1266,21 +1266,28 @@ pub fn load_account_vault(vault_file: &Path, decrypt: CryptFn) -> Result<Account
 /// objek {email, refresh_token} (juga menerima objek tunggal /
 /// token.refresh_token). Nilai token tidak pernah dicatat pemanggil.
 pub fn parse_import_json(raw: &str) -> Vec<AccountVault> {
+    // Format Tools {email, refresh_token} dan 9router provider
+    // antigravity {accessToken, refreshToken, expiresAt, scope,
+    // projectId, email/name, priority, isActive}. Hanya email +
+    // refresh token yang diambil; accessToken tidak disimpan.
     let mut accounts = Vec::new();
     let mut from = 0;
-    while let Some(rel) = raw[from..].find("\"refresh_token\"") {
-        let at = from + rel;
-        // Email terakhir sebelum refresh_token ini (objek yang
-        // sama, termasuk bentuk bersarang token.refresh_token).
-        let before = &raw[..at];
-        let email = before
-            .rfind("\"email\"")
-            .and_then(|pos| extract_json_string(&before[pos..], "email"))
-            .unwrap_or_default();
-        let Some(refresh_token) = extract_json_string(&raw[at..], "refresh_token") else {
+    loop {
+        let next = ["\"refresh_token\"", "\"refreshToken\""]
+            .iter()
+            .filter_map(|k| raw[from..].find(k).map(|rel| (from + rel, *k)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, key)) = next else { break };
+        let key_name = key.trim_matches('"');
+        // Email terdekat di objek yang sama: sebelum atau sesudah.
+        let window_start = at.saturating_sub(3000);
+        let window_end = (at + 3000).min(raw.len());
+        let window = &raw[window_start..window_end];
+        let email = extract_json_string(window, "email").unwrap_or_default();
+        let Some(refresh_token) = extract_json_string(&raw[at..], key_name) else {
             break;
         };
-        from = at + 15;
+        from = at + key.len();
         if refresh_token.is_empty()
             || accounts
                 .iter()
@@ -1365,4 +1372,13 @@ pub fn export_tools_json(accounts: &[AccountVault]) -> String {
         })
         .collect();
     format!("[{}]", rows.join(","))
+
+    #[test]
+    fn import_9router_antigravity_dummy() {
+        let raw = r#"[{"provider":"antigravity","accessToken":"dummy-access","refreshToken":"dummy-refresh-9router","expiresAt":123,"scope":"openid email","projectId":"aicode-consumers","email":"sembilan@example.com","name":"Sembilan","priority":1,"isActive":true}]"#;
+        let accounts = parse_import_json(raw);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].email, "sembilan@example.com");
+        assert_eq!(accounts[0].refresh_token, "dummy-refresh-9router");
+    }
 }
