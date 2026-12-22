@@ -1154,13 +1154,26 @@ pub fn build_shim(config: &ShimConfig) -> String {
   function __agyElText(el) {{
     return el && el.textContent ? String(el.textContent).trim() : "";
   }}
-  // Discord RPC (v0.3.8): details HANYA nama project/workspace
-  // aktif, BUKAN nama conversation/chat. Sumber, urut prioritas:
-  // (1) breadcrumb header "Project / Judul chat" -> segmen pertama;
-  // (2) document.title "Judul chat - Project - Antigravity" ->
-  // segmen sebelum suffix Antigravity/Rustivity. Elemen aktif
-  // sidebar (aria-current) TIDAK dipakai: itu judul chat.
+  // Discord RPC (v0.3.9): details HANYA nama project, state
+  // model aktif. UI core bisa hidup di iframe same-origin, jadi
+  // scan dokumen utama + semua iframe yang bisa diakses.
   var __agyRpcProject = "";
+  var __agyRpcModel = "";
+  var __agyRpcProjLog = "";
+  var __agyRpcModelLog = "";
+  function __agyRpcDocs() {{
+    var docs = [document];
+    try {{
+      var frames = document.querySelectorAll("iframe");
+      for (var i = 0; i < frames.length; i++) {{
+        try {{
+          var d = frames[i].contentDocument;
+          if (d && docs.indexOf(d) < 0) {{ docs.push(d); }}
+        }} catch (e) {{}}
+      }}
+    }} catch (e) {{}}
+    return docs;
+  }}
   function __agyRpcValidName(name) {{
     if (!name || name.length > 60 || name.indexOf("@") >= 0) {{
       return false;
@@ -1168,39 +1181,56 @@ pub fn build_shim(config: &ShimConfig) -> String {
     return !/^(Antigravity|Rustivity|Workspace|Projects|Conversations|New Conversation|Automations|Plugins|Settings|Idle)$/i
       .test(name);
   }}
+  function __agyRpcClean(t) {{
+    return String(t || "").replace(/\s+/g, " ").trim();
+  }}
   function __agyDetectProject() {{
     try {{
-      var name = "";
-      var source = "";
-      // (1) Breadcrumb header di baris atas UI core.
-      var nodes = document.querySelectorAll("span,div,a,button");
-      var bestArea = Infinity;
-      for (var i = 0; i < nodes.length; i++) {{
-        var el = nodes[i];
-        if (el.children && el.children.length > 4) {{ continue; }}
-        var text = __agyElText(el);
-        if (text.length > 120 || text.indexOf(" / ") < 0) {{ continue; }}
-        var rect = __agyElRect(el);
-        if (!rect || rect.width <= 0 || rect.width > 800 ||
-            rect.top < 0 || rect.top > 160) {{ continue; }}
-        var first = text.split(" / ")[0].trim();
-        if (!__agyRpcValidName(first)) {{ continue; }}
-        var area = rect.width * Math.max(rect.height, 1);
-        if (area < bestArea) {{
-          bestArea = area;
-          name = first;
-          source = "breadcrumb";
+      var cands = [];
+      var docs = __agyRpcDocs();
+      for (var di = 0; di < docs.length; di++) {{
+        var doc = docs[di];
+        var nodes = doc.querySelectorAll("span,div,a,button,li,h1,h2");
+        for (var i = 0; i < nodes.length; i++) {{
+          var el = nodes[i];
+          var text = __agyRpcClean(__agyElText(el));
+          if (!text || text.length > 140) {{ continue; }}
+          var rect = null;
+          try {{ rect = el.getBoundingClientRect(); }} catch (e) {{}}
+          // Breadcrumb "Project / Judul chat" di area atas.
+          if (text.indexOf(" / ") >= 0 && rect && rect.width > 0 &&
+              rect.width < 900 && rect.top >= 0 && rect.top < 220) {{
+            var first = text.split(" / ")[0].trim();
+            if (__agyRpcValidName(first)) {{
+              cands.push({{ name: first, score: 100 - Math.min(rect.width, 900) / 20,
+                source: "breadcrumb" }});
+            }}
+          }}
         }}
-      }}
-      // (2) document.title: buang suffix app, ambil segmen
-      // project (sebelum suffix), bukan judul chat di depan.
-      if (!name) {{
-        var title = String(document.title || "").trim();
+        // Folder project sidebar: elemen folder yang diikuti
+        // conversation aktif bertanda "now"/aria-current.
+        var all = doc.querySelectorAll("div,span,li,button,a");
+        var lastFolder = "";
+        for (var j = 0; j < all.length; j++) {{
+          var t2 = __agyRpcClean(__agyElText(all[j]));
+          if (!t2 || t2.length > 60) {{ continue; }}
+          var r2 = null;
+          try {{ r2 = all[j].getBoundingClientRect(); }} catch (e) {{}}
+          if (!r2 || r2.width <= 0 || r2.left > 420) {{ continue; }}
+          if (/\bnow$/i.test(t2) && lastFolder) {{
+            cands.push({{ name: lastFolder, score: 80, source: "sidebar" }});
+          }}
+          if (__agyRpcValidName(t2) &&
+              !/\b(now|\d+[hdmw]|just now)$/i.test(t2) &&
+              all[j].children.length <= 2) {{
+            lastFolder = t2;
+          }}
+        }}
+        var title = __agyRpcClean(doc.title);
         if (title.indexOf(" / ") >= 0) {{
           var seg = title.split(" / ")[0].trim();
           if (__agyRpcValidName(seg)) {{
-            name = seg;
-            source = "title-breadcrumb";
+            cands.push({{ name: seg, score: 60, source: "title-breadcrumb" }});
           }}
         }} else if (title) {{
           var parts = title.split(/\s+[-—|]\s+/);
@@ -1211,66 +1241,83 @@ pub fn build_shim(config: &ShimConfig) -> String {
           if (parts.length >= 2) {{
             var proj = parts[parts.length - 1].trim();
             if (__agyRpcValidName(proj)) {{
-              name = proj;
-              source = "title";
+              cands.push({{ name: proj, score: 50, source: "title" }});
             }}
           }}
         }}
       }}
-      // Fallback Workspace hanya bila belum pernah ketemu project;
-      // jangan menimpa project yang sudah terdeteksi.
-      if (!name && !__agyRpcProject) {{
-        name = "Workspace";
-        source = "fallback";
+      cands.sort(function (a, b) {{ return b.score - a.score; }});
+      var logKey = "p:" + cands.slice(0, 5).map(function (c) {{
+        return c.name + "(" + c.source + ")";
+      }}).join(",");
+      if (logKey !== __agyRpcProjLog) {{
+        __agyRpcProjLog = logKey;
+        devlog("rpc", "kandidat project: " +
+          (cands.length ? logKey.slice(2) : "(kosong)"));
       }}
+      var name = cands.length ? cands[0].name : "";
+      if (!name && !__agyRpcProject) {{ name = "Workspace"; }}
       if (name && name !== __agyRpcProject) {{
         __agyRpcProject = name;
-        devlog("rpc", "project=" + name + " sumber=" + source);
+        devlog("rpc", "project=" + name);
         ipc("rpc:project:" + encodeURIComponent(name));
       }}
     }} catch (e) {{
       devlog("rpc", "deteksi project gagal: " + e);
     }}
   }}
-  // State RPC = model aktif persis label model picker di area
-  // input bawah UI (contoh "Gemini Helium Medium"). Kandidat di
-  // paruh bawah jendela diprioritaskan; elemen terkecil menang
-  // supaya kontainer besar berisi teks lain tidak ikut terpilih.
-  var __agyRpcModel = "";
+  var __agyModelRe =
+    /\b(Gemini|Claude|GPT|ChatGPT|DeepSeek|Qwen|Llama|Mistral)\b[ A-Za-z0-9.\-]{{0,40}}?\b(Low|Medium|High|Pro|Flash|Ultra|Max|Turbo|Thinking)\b/;
   function __agyDetectModel() {{
     try {{
-      var nodes = document.querySelectorAll(
-        "button,[role='button'],span,div");
-      var best = "";
-      var bestScore = -Infinity;
-      var vh = window.innerHeight || 0;
-      for (var i = 0; i < nodes.length; i++) {{
-        var el = nodes[i];
-        if (el.children && el.children.length > 4) {{ continue; }}
-        var raw = __agyElText(el) ||
-          String(el.getAttribute && (el.getAttribute("aria-label") ||
-            el.getAttribute("title")) || "").trim();
-        var t = raw.replace(/[\s▾⌄›»]+$/, "").trim();
-        if (t.length < 3 || t.length > 60 ||
-            t.indexOf("Ask anything") >= 0 ||
-            !/^(Gemini|Claude|GPT|ChatGPT|DeepSeek|Qwen|Llama|Mistral)\b/
-              .test(t)) {{ continue; }}
-        var rect = __agyElRect(el);
-        var score = 0;
-        if (rect && rect.width > 0) {{
-          if (vh && rect.top > vh * 0.5) {{ score += 100; }}
-          score -= Math.min(rect.width, 800) / 100;
-          score -= Math.max(rect.height, 1) / 10;
-        }}
-        if (el.tagName === "BUTTON" ||
-            (el.getAttribute && el.getAttribute("role") === "button")) {{
-          score += 10;
-        }}
-        if (score > bestScore) {{
-          bestScore = score;
-          best = t;
+      var cands = [];
+      var docs = __agyRpcDocs();
+      for (var di = 0; di < docs.length; di++) {{
+        var nodes = docs[di].querySelectorAll(
+          "button,[role='button'],span,div,li,a");
+        var vh = window.innerHeight || 0;
+        for (var i = 0; i < nodes.length; i++) {{
+          var el = nodes[i];
+          if (el.children && el.children.length > 6) {{ continue; }}
+          var raw = __agyRpcClean(__agyElText(el)) ||
+            __agyRpcClean(el.getAttribute &&
+              (el.getAttribute("aria-label") || el.getAttribute("title")));
+          if (!raw || raw.length > 90) {{ continue; }}
+          var m = raw.match(__agyModelRe);
+          if (!m) {{ continue; }}
+          var name = __agyRpcClean(m[0]);
+          var rect = null;
+          try {{ rect = el.getBoundingClientRect(); }} catch (e) {{}}
+          var score = 0;
+          if (rect && rect.width > 0) {{
+            if (vh && rect.top > vh * 0.55) {{ score += 100; }}
+            if (rect.height > 0 && rect.height < 60) {{ score += 20; }}
+            score -= Math.min(rect.width, 900) / 30;
+          }}
+          if (el.tagName === "BUTTON" ||
+              (el.getAttribute && el.getAttribute("role") === "button")) {{
+            score += 15;
+          }}
+          if (raw.length === name.length) {{ score += 25; }}
+          cands.push({{ name: name, score: score }});
         }}
       }}
+      cands.sort(function (a, b) {{ return b.score - a.score; }});
+      var seen = {{}};
+      var uniq = [];
+      for (var k = 0; k < cands.length; k++) {{
+        if (!seen[cands[k].name]) {{
+          seen[cands[k].name] = 1;
+          uniq.push(cands[k].name);
+        }}
+      }}
+      var logKey = "m:" + uniq.slice(0, 5).join(",");
+      if (logKey !== __agyRpcModelLog) {{
+        __agyRpcModelLog = logKey;
+        devlog("rpc", "kandidat model: " +
+          (uniq.length ? uniq.slice(0, 5).join(", ") : "(kosong)"));
+      }}
+      var best = cands.length ? cands[0].name : "";
       if (best && best !== __agyRpcModel) {{
         __agyRpcModel = best;
         devlog("rpc", "model=" + best);
@@ -1282,8 +1329,8 @@ pub fn build_shim(config: &ShimConfig) -> String {
   }}
   window.__agyDetectProject = __agyDetectProject;
   window.__agyDetectModel = __agyDetectModel;
-  setInterval(function () {{ __agyDetectProject(); __agyDetectModel(); }}, 2000);
-  setTimeout(function () {{ __agyDetectProject(); __agyDetectModel(); }}, 1500);
+  setInterval(function () {{ __agyDetectProject(); __agyDetectModel(); }}, 1000);
+  setTimeout(function () {{ __agyDetectProject(); __agyDetectModel(); }}, 800);
   function __agyElRect(el) {{
     try {{ return el.getBoundingClientRect(); }} catch (e) {{ return null; }}
   }}
@@ -1680,15 +1727,17 @@ mod tests {
         assert!(shim.contains("__agyLsProtected"));
         assert!(shim.contains("dilindungi dari mirror hapus"));
         assert!(shim.contains("__agyLsWritten"));
-        // Discord RPC (v0.3.8): details hanya nama project dari
+        // Discord RPC (v0.3.9): details hanya nama project dari
         // breadcrumb/title, bukan judul chat elemen aktif; state
         // model picker area input bawah.
         assert!(shim.contains("__agyDetectProject"));
-        assert!(shim.contains("sumber="));
+        assert!(shim.contains("kandidat project"));
         assert!(shim.contains(r#"text.split(" / ")[0]"#));
         assert!(!shim.contains("[aria-current='page']"));
         assert!(shim.contains("__agyDetectModel"));
-        assert!(shim.contains("rect.top > vh * 0.5"));
+        assert!(shim.contains("rect.top > vh * 0.55"));
+        assert!(shim.contains("__agyRpcDocs"));
+        assert!(shim.contains("kandidat model"));
         assert!(shim.contains(r#"devlog("rpc", "model=" + best)"#));
     }
 

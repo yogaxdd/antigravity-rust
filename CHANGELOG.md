@@ -1,5 +1,9 @@
 # Changelog AgyHost
 
+## v0.3.9 — 22 Des 2026
+
+- **Discord RPC deteksi agresif**: scan dokumen utama + iframe same-origin UI core tiap 1 detik. Project dari breadcrumb header, folder sidebar berisi conversation aktif, atau document.title (nama chat tidak dipakai). Model dari pola nama model di seluruh UI, prioritas area input bawah. Devlog mencatat kandidat project/model buat diagnosis; fallback tidak menimpa nilai yang sudah terdeteksi.
+
 ## v0.3.8 — 22 Des 2026
 
 - **Discord RPC project + model beneran**: details hanya nama
