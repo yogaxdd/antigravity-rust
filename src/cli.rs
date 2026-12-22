@@ -14,7 +14,7 @@
 //! menentukan mana yang menang di terminal baru).
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::host_log;
 
@@ -68,7 +68,7 @@ fn existing_antigravity_in_path(our_bin: &Path) -> Option<PathBuf> {
 /// Baca PATH user dari registry HKCU\Environment via reg.exe.
 /// None = belum ada nilai Path (user baru).
 fn read_user_path() -> Option<String> {
-    let output = Command::new("reg.exe")
+    let output = crate::win::hidden_command("reg.exe")
         .args(["query", r"HKCU\Environment", "/v", "Path"])
         .stdin(Stdio::null())
         .output()
@@ -94,7 +94,7 @@ fn read_user_path() -> Option<String> {
 /// Tulis PATH user (REG_EXPAND_SZ supaya %VAR% lama tetap hidup) dan
 /// broadcast WM_SETTINGCHANGE agar Explorer/terminal baru sadar.
 fn write_user_path(value: &str) -> Result<(), String> {
-    let output = Command::new("reg.exe")
+    let output = crate::win::hidden_command("reg.exe")
         .args([
             "add",
             r"HKCU\Environment",

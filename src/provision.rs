@@ -25,7 +25,7 @@
 
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::host_log;
@@ -142,7 +142,7 @@ pub fn parse_curl_percent(line: &str) -> Option<f32> {
 }
 
 fn curl_fetch_text(url: &str) -> Result<String, String> {
-    let output = Command::new("curl.exe")
+    let output = crate::win::hidden_command("curl.exe")
         .args(["-fsSL", "--max-time", "30", "-A", "AgyHost/0.2", url])
         .stdin(Stdio::null())
         .output()
@@ -210,7 +210,7 @@ pub fn download_with_progress(
     let _ = std::fs::remove_file(&partial);
 
     host_log!("mengunduh dari {url}");
-    let mut child = Command::new("curl.exe")
+    let mut child = crate::win::hidden_command("curl.exe")
         .args([
             "-fL",
             "--progress-bar",
@@ -310,10 +310,12 @@ pub fn verify_google_signature(installer: &Path) -> Result<(), String> {
          Write-Output $s.Status; \
          if ($s.SignerCertificate) {{ Write-Output $s.SignerCertificate.Subject }}"
     );
-    let output = Command::new("powershell.exe")
+    let output = crate::win::hidden_command("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
@@ -342,7 +344,7 @@ pub fn verify_google_signature(installer: &Path) -> Result<(), String> {
 /// Jalankan installer NSIS silent per-user dan tunggu selesai.
 pub fn run_silent_install(installer: &Path) -> Result<(), String> {
     host_log!("menjalankan installer silent: {} /S", installer.display());
-    let mut child = Command::new(installer)
+    let mut child = crate::win::hidden_command(installer)
         .arg("/S")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

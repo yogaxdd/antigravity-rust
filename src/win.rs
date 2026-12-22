@@ -2,8 +2,27 @@
 //! FileVersionInfo, buka browser default, dan message box error.
 //! Di non-Windows semua fungsi jadi stub supaya `cargo check` di Linux jalan.
 
+use std::ffi::OsStr;
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command};
+
+/// CREATE_NO_WINDOW: proses anak console (curl/PowerShell/reg/core)
+/// tidak membuka jendela cmd hitam yang bikin orang mengira virus.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Command yang di Windows selalu memakai CREATE_NO_WINDOW.
+/// Semua spawn proses anak host wajib lewat sini, kecuali membuka
+/// browser/folder/log yang memang harus terlihat (ShellExecuteW).
+pub fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
 
 /// Pegangan job object Windows. Selama handle ini hidup, proses core yang
 /// dimasukkan ke job akan dimatikan kernel saat handle ditutup — termasuk
@@ -719,6 +738,12 @@ pub fn ram_summary(processes: &[ProcInfo], own_pid: u32, core_pid: Option<u32>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_no_window_flag_value() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        let _ = hidden_command("curl.exe");
+    }
 
     fn proc(pid: u32, parent_pid: u32, exe_name: &str) -> ProcInfo {
         proc_mb(pid, parent_pid, exe_name, 0)

@@ -1,5 +1,18 @@
 # Changelog AgyHost
 
+## v0.3.3 — 22 Des 2026
+
+- **Jendela cmd/console disembunyikan**: semua proses anak yang
+  di-spawn host (core `language_server`, `curl.exe` unduhan/cek
+  update, PowerShell verifikasi tanda tangan + ekstrak ZIP update
+  dengan `-WindowStyle Hidden`, `reg.exe` PATH, installer silent,
+  relaunch/self-update) memakai `CREATE_NO_WINDOW`, jadi tidak
+  ada jendela hitam berkedip yang bikin orang mengira virus.
+  Host sendiri binary GUI (`windows_subsystem`), mode CLI tetap
+  menempel konsol parent untuk output. Membuka browser/folder/log
+  tetap terlihat karena memang diminta user. Sidecar yang
+  di-spawn core Google sendiri di luar kendali host.
+
 ## v0.3.2 — 22 Des 2026
 
 - **Optimasi RAM WebView2** (screenshot Yoga: WebView2 total

@@ -15,6 +15,14 @@ yang dibuang cuma lapis Electron-nya yang berat.
 > tetap milik Google sepenuhnya. Repo/ZIP ini **tidak berisi binary
 > Google apa pun**.
 
+
+> Catatan jendela console: AgyHost tidak membuka jendela cmd.
+> Semua proses anak host (core, curl, PowerShell, reg, installer)
+> dijalankan tersembunyi (`CREATE_NO_WINDOW`). Yang masih bisa
+> muncul adalah sidecar yang di-spawn core Google sendiri, di
+> luar kendali host, dan jendela browser/folder/log yang memang
+> kamu minta buka.
+
 ## Ini apa, bedanya apa?
 
 Antigravity resmi itu dua lapis:

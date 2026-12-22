@@ -22,7 +22,7 @@
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::host_log;
 use crate::provision;
@@ -435,7 +435,7 @@ pub fn latest_tag(raw_json: &str) -> Option<String> {
 /// Ambil list releases dari API GitHub via curl.exe bawaan Windows.
 /// Err = offline/rate limit/dll; pemanggil background cukup log.
 pub fn fetch_releases() -> Result<String, String> {
-    let output = Command::new("curl.exe")
+    let output = crate::win::hidden_command("curl.exe")
         .args([
             "-fsSL",
             "--max-time",
@@ -603,10 +603,12 @@ pub fn extract_update_zip(zip_path: &Path, dest_dir: &Path) -> Result<PathBuf, S
         ps_quote(zip_path),
         ps_quote(dest_dir)
     );
-    let output = Command::new("powershell.exe")
+    let output = crate::win::hidden_command("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
             "-ExecutionPolicy",
             "Bypass",
             "-Command",

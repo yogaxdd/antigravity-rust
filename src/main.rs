@@ -1739,7 +1739,7 @@ fn main() {
                 // Lepas mutex single-instance untuk proses baru.
                 drop(instance_guard.take());
                 let args: Vec<String> = std::env::args().skip(1).collect();
-                match std::process::Command::new(&exe).args(&args).spawn() {
+                match win::hidden_command(&exe).args(&args).spawn() {
                     Ok(_) => {
                         host_log!("proses baru jalan; proses lama keluar bersih");
                     }
@@ -1821,7 +1821,7 @@ fn main() {
                         // baru tidak mengira kita masih jalan.
                         drop(instance_guard.take());
                         if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(exe).spawn();
+                            let _ = win::hidden_command(exe).spawn();
                         }
                         drop(tray_icon.take());
                         *control_flow = ControlFlow::Exit;

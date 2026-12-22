@@ -6,7 +6,7 @@
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -690,7 +690,7 @@ pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<Running
         .map(|m| m.len())
         .unwrap_or(0);
 
-    let mut command = Command::new(&config.core_path);
+    let mut command = crate::win::hidden_command(&config.core_path);
     command
         .arg("--standalone")
         .arg("--override_ide_name")
@@ -715,13 +715,6 @@ pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<Running
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
 
     for (key, value) in &config.home_env {
         // Folder profil dibuat pemanggil (profile_dirs); isinya
