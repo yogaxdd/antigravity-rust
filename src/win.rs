@@ -756,9 +756,11 @@ mod tests {
         );
         assert!(summary.contains("Total AgyHost: 516,0 MB"), "{summary}");
         assert!(!summary.contains("746"), "{summary}");
-        // Tanpa core jalan: core 0, total tetap host+webview.
+        // Tanpa pid core diketahui: proses core jatuh ke anak lain,
+        // total pohon host tetap sama.
         let summary = ram_summary(&processes, 100, None);
-        assert!(summary.contains("Total AgyHost: 324,0 MB"), "{summary}");
+        assert!(summary.contains("Proses anak lain: 197,0 MB"), "{summary}");
+        assert!(summary.contains("Total AgyHost: 516,0 MB"), "{summary}");
     }
 
     #[test]

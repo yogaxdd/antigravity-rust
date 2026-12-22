@@ -386,6 +386,96 @@ pub fn build_shim(config: &ShimConfig) -> String {
       }}
     }} catch (e) {{ devlog("nativeStorage", "migrasi localStorage gagal: " + e); }}
   }}
+  // Mirror localStorage UI -> storage host (v0.3.2). Modal
+  // onboarding masih muncul sesudah nativeStorage persisten
+  // (v0.3.0), jadi flag-nya kemungkinan ditulis UI langsung ke
+  // localStorage origin-bound (port acak core), bukan
+  // nativeStorage. Semua kunci localStorage kini dimirror ke
+  // storage sinkron host dengan prefix "__ls__:" dan di-restore
+  // ke localStorage origin saat ini SEBELUM script UI jalan
+  // (shim = initialization script). Kunci internal agyhost:
+  // dikecualikan. Nilai tidak pernah masuk devlog, hanya nama kunci.
+  var __agyLsRestoring = false;
+  function __agyLsMirror(key, value) {{
+    if (__agyLsRestoring || !key || key.indexOf("agyhost:") === 0) {{ return; }}
+    var changes = {{}};
+    changes["__ls__:" + key] = value;
+    __agySyncItems["__ls__:" + key] = value;
+    __agyStorageSend("sync", changes);
+    devlog("localStorage-mirror", "kunci " + key +
+      (value === null ? " dihapus" : " disimpan ke host"));
+  }}
+  function __agyLsRestore() {{
+    try {{
+      if (!window.localStorage) {{ return; }}
+      __agyLsRestoring = true;
+      var restored = [];
+      Object.keys(__agySyncItems).forEach(function (key) {{
+        if (key.indexOf("__ls__:") === 0 && __agySyncItems[key] !== null) {{
+          var lsKey = key.slice(7);
+          if (window.localStorage.getItem(lsKey) !== String(__agySyncItems[key])) {{
+            window.localStorage.setItem(lsKey, String(__agySyncItems[key]));
+            restored.push(lsKey);
+          }}
+        }}
+      }});
+      __agyLsRestoring = false;
+      if (restored.length > 0) {{
+        devlog("localStorage-mirror", "restore " + restored.length +
+          " kunci dari host: " + restored.slice(0, 20).join(", "));
+      }}
+      // Kunci localStorage yang sudah ada tapi belum termirror
+      // (mis. ditulis sebelum mirror ada): kirim ke host sekali.
+      var captured = {{}};
+      for (var i = 0; i < window.localStorage.length; i++) {{
+        var key = window.localStorage.key(i);
+        if (key && key.indexOf("agyhost:") !== 0 &&
+            !Object.prototype.hasOwnProperty.call(__agySyncItems, "__ls__:" + key)) {{
+          captured["__ls__:" + key] = window.localStorage.getItem(key);
+        }}
+      }}
+      if (Object.keys(captured).length > 0) {{
+        Object.keys(captured).forEach(function (k) {{
+          __agySyncItems[k] = captured[k];
+        }});
+        __agyStorageSend("sync", captured);
+        devlog("localStorage-mirror", "tangkap " +
+          Object.keys(captured).length + " kunci localStorage lama ke host: " +
+          Object.keys(captured).map(function (k) {{ return k.slice(7); }})
+            .slice(0, 20).join(", "));
+      }}
+    }} catch (e) {{
+      __agyLsRestoring = false;
+      devlog("localStorage-mirror", "restore gagal: " + e);
+    }}
+  }}
+  try {{
+    if (window.Storage && window.localStorage) {{
+      var __agyLsSet = Storage.prototype.setItem;
+      var __agyLsRemove = Storage.prototype.removeItem;
+      var __agyLsClear = Storage.prototype.clear;
+      Storage.prototype.setItem = function (key, value) {{
+        __agyLsSet.call(this, key, value);
+        if (this === window.localStorage) {{
+          __agyLsMirror(String(key), String(value));
+        }}
+      }};
+      Storage.prototype.removeItem = function (key) {{
+        __agyLsRemove.call(this, key);
+        if (this === window.localStorage) {{
+          __agyLsMirror(String(key), null);
+        }}
+      }};
+      Storage.prototype.clear = function () {{
+        var keys = [];
+        if (this === window.localStorage) {{
+          for (var i = 0; i < this.length; i++) {{ keys.push(this.key(i)); }}
+        }}
+        __agyLsClear.call(this);
+        keys.forEach(function (key) {{ __agyLsMirror(String(key), null); }});
+      }};
+    }}
+  }} catch (e) {{ devlog("localStorage-mirror", "patch Storage gagal: " + e); }}
   function __agyStorageSetSnapshot(items, syncItems) {{
     // Snapshot host masuk di BAWAH perubahan lokal yang sudah terjadi
     // sebelum snapshot tiba (kunci dirty menang).
@@ -400,6 +490,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
       }}
     }});
     __agyStorageReady = true;
+    __agyLsRestore();
     __agyStorageMigrateLocal();
     var waiters = __agyStorageWaiters;
     __agyStorageWaiters = [];
@@ -407,7 +498,8 @@ pub fn build_shim(config: &ShimConfig) -> String {
       resolve(__agyStorageClone(__agyStorageItems));
     }});
     devlog("nativeStorage", "snapshot host siap: " +
-      Object.keys(__agyStorageItems).length + " item profil " + __agyProfileSlug);
+      Object.keys(__agyStorageItems).length + " item profil " + __agyProfileSlug +
+      ", kunci: " + Object.keys(__agyStorageItems).slice(0, 20).join(", "));
   }}
   window.__agySetStorage = __agyStorageSetSnapshot;
   if (__agyRuntime.storage || __agyRuntime.syncStorage) {{
@@ -626,6 +718,11 @@ pub fn build_shim(config: &ShimConfig) -> String {
   // profil (lihat Storage persisten host di atas), bukan localStorage.
   window.nativeStorage = Object.freeze({{
     getItems: function () {{
+      devlog("nativeStorage", "getItems: " +
+        Object.keys(__agyStorageItems).length + " item, kunci: " +
+        Object.keys(__agyStorageItems).slice(0, 20).join(", ") +
+        (Object.keys(__agyStorageItems).length === 0
+          ? " (KOSONG — onboarding akan muncul)" : ""));
       if (__agyStorageReady) {{
         return Promise.resolve(__agyStorageClone(__agyStorageItems));
       }}
@@ -646,6 +743,8 @@ pub fn build_shim(config: &ShimConfig) -> String {
       }});
     }},
     updateItems: function (changes) {{
+      devlog("nativeStorage", "updateItems kunci: " +
+        Object.keys(changes || {{}}).join(", "));
       try {{
         __agyStorageApplyLocal(changes || {{}});
         __agyStorageSend("update", changes || {{}});
@@ -1055,6 +1154,14 @@ mod tests {
         assert!(shim.contains("Salin"));
         // Bentuk bridge resmi preload (bukti devtools LOQ v0.2.3).
         assert!(shim.contains("getItems: function"));
+        // Mirror localStorage (v0.3.2): flag onboarding mungkin
+        // ditulis UI ke localStorage origin-bound, bukan nativeStorage.
+        assert!(shim.contains("__ls__:"));
+        assert!(shim.contains("Storage.prototype.setItem"));
+        assert!(shim.contains("__agyLsRestore"));
+        assert!(shim.contains("localStorage-mirror"));
+        assert!(shim.contains("updateItems kunci:"));
+        assert!(shim.contains("getItems: "));
         assert!(shim.contains("updateItems: function"));
         assert!(shim.contains("onChanged: function"));
         assert!(shim.contains("onStateChanged: function"));

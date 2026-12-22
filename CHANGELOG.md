@@ -39,6 +39,17 @@
   tetap home profilnya.
 - README angka RAM diperbarui jujur dari screenshot Yoga; total
   selalu termasuk core, bukan host saja.
+- **Modal onboarding masih muncul sesudah v0.3.0**: flag
+  "One last thing…" kemungkinan ditulis UI langsung ke
+  localStorage origin-bound, bukan nativeStorage. Shim kini
+  memirror semua kunci localStorage ke storage host per profil
+  (prefix `__ls__:`, kunci internal dikecualikan) dan
+  me-restore-nya sebelum script UI jalan; kunci lama yang belum
+  termirror ditangkap sekali. Devlog diagnostik storage: kunci
+  updateItems, jumlah+kunci snapshot getItems (termasuk tanda
+  KOSONG), kunci localStorage yang dimirror/di-restore — nama
+  kunci saja, nilai tidak pernah dicatat. Hasil tulis file host
+  sudah dicatat di log host sejak v0.3.0.
 - Tes: tray → Lihat pemakaian RAM, bandingkan Task Manager;
   aktifkan Mode hemat RAM, restart, cek GPU process WebView2
   hilang dan UI tetap mulus; hapus profil akun kedua (termasuk

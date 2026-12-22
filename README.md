@@ -237,6 +237,20 @@ data/token yang sama.
 
 ## Troubleshooting
 
+### Modal "One last thing…" muncul tiap buka
+
+Flag onboarding selesai disimpan UI. Sejak v0.3.0 `nativeStorage`
+persisten di host per profil (`%LOCALAPPDATA%\AgyHost\storage\<slug>.json`),
+dan sejak v0.3.2 semua kunci `localStorage` UI juga dimirror ke
+storage host lalu di-restore sebelum UI jalan — karena origin UI
+`127.0.0.1:<port acak>` berubah tiap core nyala, localStorage
+bawaan WebView2 tidak awet antar-buka. Klik **Continue** sekali di
+v0.3.2, tutup/buka lagi: modal tidak boleh muncul. Masih muncul?
+Klik tombol **devlog** pojok kanan bawah dan cari baris
+`nativeStorage getItems`, `updateItems kunci`, dan
+`localStorage-mirror` — baris itu menunjukkan kunci apa yang
+ditulis UI dan apakah snapshot host terbaca.
+
 ### "This conversation is also open in another app"
 
 Banner itu dari core: conversation yang sama sedang terbuka di
