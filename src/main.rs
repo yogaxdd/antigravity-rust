@@ -1412,12 +1412,18 @@ fn main() {
                 };
                 match path {
                     Some(path) => match storage::apply_update(&path, &changes) {
-                        Ok(keys) => host_log!(
-                            "storage {} profil {} diperbarui: {} kunci ({})",
+                        Ok(outcome) => host_log!(
+                            "storage {} profil {} diperbarui: {} kunci berubah ({}), total {} kunci{}",
                             if sync { "sinkron" } else { "nativeStorage" },
                             slug,
-                            keys.len(),
-                            keys.join(", ")
+                            outcome.changed_keys.len(),
+                            outcome.changed_keys.join(", "),
+                            outcome.total_keys,
+                            if outcome.backup_made {
+                                ", backup .bak dibuat"
+                            } else {
+                                ""
+                            }
                         ),
                         Err(e) => host_log!(
                             "PERINGATAN: update storage profil {slug} ditolak: {e}"

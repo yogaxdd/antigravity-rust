@@ -12,6 +12,19 @@
   (ipc `settings:toggleLowRam`, sama seperti tray): setting
   `low_ram` disimpan, centang tray ikut sinkron, ada
   pemberitahuan berlaku sesudah restart.
+- **Storage anti-wipe (Projects hilang sesudah update)**: hasil
+  merge kosong tidak pernah menimpa storage host yang berisi;
+  file storage rusak/terlalu besar dibackup ke `.bak` sebelum
+  ditimpa dan snapshot-nya jatuh ke backup; merge yang menghapus
+  banyak kunci atau menyusutkan file >50% membuat backup `.bak`
+  dulu. `localStorage.clear()` UI tidak lagi memirror hapus kunci
+  project/workspace/conversation/recent, restore localStorage
+  tidak menimpa kunci yang baru ditulis UI sesi itu. Log host
+  mencatat total kunci storage + backup dibuat; devlog mencatat
+  jumlah kunci snapshot. Slug profil dan `--app_data_dir` tidak
+  berubah antar-update (default tetap `antigravity`), folder data
+  resmi tidak disentuh. README dapat bagian pemulihan Projects
+  hilang.
 
 ## v0.3.4 — 22 Des 2026
 

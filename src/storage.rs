@@ -347,21 +347,44 @@ pub fn sync_storage_path(data_dir: &Path, slug: &str) -> Option<PathBuf> {
     is_safe_storage_slug(slug).then(|| data_dir.join("storage").join(format!("{slug}.sync.json")))
 }
 
-/// Baca snapshot items profil. File belum ada / rusak / bukan object /
-/// terlalu besar -> object kosong (UI mulai dari nol, host tetap jalan;
-/// file rusak tidak ditimpa sampai update berikutnya berhasil merge
-/// dari kosong — dicatat pemanggil lewat log bila perlu).
+/// Path backup storage: `<file>.bak` di folder yang sama.
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "storage.json".into());
+    name.push_str(".bak");
+    path.with_file_name(name)
+}
+
+fn parse_snapshot_raw(raw: &str) -> Option<Json> {
+    if raw.len() > MAX_STORAGE_BYTES {
+        return None;
+    }
+    match parse_json(raw) {
+        Ok(value @ Json::Object(_)) => Some(value),
+        _ => None,
+    }
+}
+
+/// Baca snapshot items profil. File belum ada -> object kosong.
+/// File ada tapi rusak / bukan object / terlalu besar -> coba
+/// backup `.bak` dulu (anti-wipe v0.3.5: state project/workspace
+/// UI tidak boleh hilang cuma karena file utama rusak); kosong
+/// hanya bila backup juga tidak terbaca.
 pub fn load_snapshot(path: &Path) -> Json {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Json::Object(Vec::new());
     };
-    if raw.len() > MAX_STORAGE_BYTES {
-        return Json::Object(Vec::new());
+    if let Some(value) = parse_snapshot_raw(&raw) {
+        return value;
     }
-    match parse_json(&raw) {
-        Ok(value @ Json::Object(_)) => value,
-        _ => Json::Object(Vec::new()),
+    if let Ok(backup_raw) = std::fs::read_to_string(backup_path(path)) {
+        if let Some(value) = parse_snapshot_raw(&backup_raw) {
+            return value;
+        }
     }
+    Json::Object(Vec::new())
 }
 
 /// Merge changes (object; null = hapus) ke items. Mengembalikan kunci
@@ -381,11 +404,29 @@ pub fn merge_changes(items: &mut Vec<(String, Json)>, changes: &[(String, Json)]
     changed
 }
 
+/// Hasil apply_update untuk log host (kunci saja, isi tidak dicatat).
+pub struct ApplyOutcome {
+    pub changed_keys: Vec<String>,
+    /// Jumlah kunci sesudah merge.
+    pub total_keys: usize,
+    /// Backup `.bak` dibuat sebelum merge ini (merge besar /
+    /// file lama rusak).
+    pub backup_made: bool,
+}
+
 /// Terapkan update JSON dari shim ke file storage profil secara
-/// atomik (tulis tmp di folder sama lalu rename). Mengembalikan
-/// kunci yang berubah. Validasi: update harus object JSON dan
-/// ukurannya wajar; hasil akhir juga dibatasi.
-pub fn apply_update(path: &Path, update_raw: &str) -> Result<Vec<String>, String> {
+/// atomik (tulis tmp di folder sama lalu rename). Validasi: update
+/// harus object JSON dan ukurannya wajar; hasil akhir juga dibatasi.
+///
+/// Anti-wipe (v0.3.5, Projects hilang sesudah update):
+/// - Hasil merge KOSONG tidak pernah menimpa file yang sebelumnya
+///   berisi — update ditolak, file lama utuh.
+/// - File lama ada tapi rusak/terlalu besar: dibackup ke `.bak`
+///   dulu sebelum merge dari snapshot backup/kosong, jadi isi lama
+///   tidak hilang diam-diam.
+/// - Merge yang menghapus banyak kunci (>=5 dan >= separuh) atau
+///   menyusutkan file >50%: backup `.bak` dibuat sebelum menulis.
+pub fn apply_update(path: &Path, update_raw: &str) -> Result<ApplyOutcome, String> {
     if update_raw.len() > MAX_UPDATE_BYTES {
         return Err(format!(
             "update storage terlalu besar ({} byte)",
@@ -396,11 +437,22 @@ pub fn apply_update(path: &Path, update_raw: &str) -> Result<Vec<String>, String
     let Some(changes) = parsed.as_object() else {
         return Err("update storage bukan object JSON".into());
     };
+    let existing_raw = std::fs::read_to_string(path).ok();
+    let existing_corrupt = existing_raw
+        .as_deref()
+        .is_some_and(|raw| !raw.trim().is_empty() && parse_snapshot_raw(raw).is_none());
     let mut items = match load_snapshot(path) {
         Json::Object(entries) => entries,
         _ => Vec::new(),
     };
+    let before_keys = items.len();
+    let before_bytes = existing_raw.as_deref().map_or(0, str::len);
     let changed = merge_changes(&mut items, changes);
+    if items.is_empty() && before_keys > 0 {
+        return Err(format!(
+            "anti-wipe: hasil merge kosong menolak menimpa storage berisi {before_keys} kunci"
+        ));
+    }
     let body = Json::Object(items).to_string_compact();
     if body.len() > MAX_STORAGE_BYTES {
         return Err(format!(
@@ -408,8 +460,30 @@ pub fn apply_update(path: &Path, update_raw: &str) -> Result<Vec<String>, String
             MAX_STORAGE_BYTES
         ));
     }
+    let total_keys = body_keys_hint(&body).unwrap_or(before_keys);
+    let deleted = before_keys.saturating_sub(total_keys);
+    let big_shrink = before_bytes > 0 && body.len() * 2 < before_bytes;
+    let mut backup_made = false;
+    if (existing_corrupt || (deleted >= 5 && deleted * 2 >= before_keys) || big_shrink)
+        && existing_raw.is_some()
+        // Backup isi lama persis apa adanya sebelum ditimpa.
+        && std::fs::copy(path, backup_path(path)).is_ok()
+    {
+        backup_made = true;
+    }
     write_atomic(path, &body)?;
-    Ok(changed)
+    Ok(ApplyOutcome {
+        changed_keys: changed,
+        total_keys,
+        backup_made,
+    })
+}
+
+fn body_keys_hint(body: &str) -> Option<usize> {
+    match parse_json(body) {
+        Ok(Json::Object(entries)) => Some(entries.len()),
+        _ => None,
+    }
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
@@ -486,8 +560,10 @@ mod tests {
             path.ends_with("storage/akun-ke-2.json") || path.ends_with(r"storage\akun-ke-2.json")
         );
 
-        let changed = apply_update(&path, r#"{"onboardingDone":true}"#).unwrap();
-        assert_eq!(changed, vec!["onboardingDone"]);
+        let outcome = apply_update(&path, r#"{"onboardingDone":true}"#).unwrap();
+        assert_eq!(outcome.changed_keys, vec!["onboardingDone"]);
+        assert_eq!(outcome.total_keys, 1);
+        assert!(!outcome.backup_made);
         assert_eq!(
             load_snapshot(&path),
             obj(vec![("onboardingDone", Json::Bool(true))])
@@ -523,6 +599,81 @@ mod tests {
         assert_eq!(load_snapshot(&path), Json::Object(Vec::new()));
         std::fs::write(&path, "[1,2,3]").unwrap();
         assert_eq!(load_snapshot(&path), Json::Object(Vec::new()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anti_wipe_empty_result_never_overwrites() {
+        let dir =
+            std::env::temp_dir().join(format!("agyhost-storage-test3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = storage_path(&dir, "default").unwrap();
+        apply_update(&path, r#"{"projects":["a"],"theme":"dark"}"#).unwrap();
+        // Hapus semua kunci sekaligus -> ditolak, file lama utuh.
+        let err = apply_update(&path, r#"{"projects":null,"theme":null}"#)
+            .err()
+            .expect("merge kosong harus ditolak");
+        assert!(err.contains("anti-wipe"), "{err}");
+        assert_eq!(
+            load_snapshot(&path),
+            obj(vec![
+                ("projects", Json::Array(vec![Json::String("a".into())])),
+                ("theme", Json::String("dark".into())),
+            ])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anti_wipe_corrupt_file_backed_up_and_backup_snapshot_used() {
+        let dir =
+            std::env::temp_dir().join(format!("agyhost-storage-test4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("storage")).unwrap();
+        let path = storage_path(&dir, "default").unwrap();
+        // File utama rusak, backup sehat -> snapshot dari backup.
+        std::fs::write(&path, "{rusak total").unwrap();
+        std::fs::write(backup_path(&path), r#"{"projects":["x"]}"#).unwrap();
+        assert_eq!(
+            load_snapshot(&path),
+            obj(vec![(
+                "projects",
+                Json::Array(vec![Json::String("x".into())])
+            )])
+        );
+        // Update berikutnya: file rusak dibackup dulu (backup_made),
+        // hasil merge mempertahankan isi backup.
+        let outcome = apply_update(&path, r#"{"theme":"dark"}"#).unwrap();
+        assert!(outcome.backup_made);
+        assert_eq!(outcome.total_keys, 2);
+        assert_eq!(
+            std::fs::read_to_string(backup_path(&path)).unwrap(),
+            "{rusak total"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anti_wipe_big_delete_makes_backup() {
+        let dir =
+            std::env::temp_dir().join(format!("agyhost-storage-test5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = storage_path(&dir, "default").unwrap();
+        apply_update(
+            &path,
+            r#"{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8}"#,
+        )
+        .unwrap();
+        // Hapus 6 dari 8 kunci: backup dibuat, sisa tetap tersimpan.
+        let outcome = apply_update(
+            &path,
+            r#"{"a":null,"b":null,"c":null,"d":null,"e":null,"f":null}"#,
+        )
+        .unwrap();
+        assert!(outcome.backup_made);
+        assert_eq!(outcome.total_keys, 2);
+        let backup = std::fs::read_to_string(backup_path(&path)).unwrap();
+        assert!(backup.contains("\"a\":1"), "{backup}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

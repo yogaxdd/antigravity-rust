@@ -288,6 +288,31 @@ Antigravity resmi / instance lain itu (cek tray dan Task Manager),
 lalu pakai satu app saja untuk akun utama. Mengirim pesan dari
 dua app sekaligus bisa membuat conversation konflik.
 
+### Projects / workspace hilang sesudah update
+
+Folder data resmi Antigravity (`%USERPROFILE%\.gemini\antigravity`
+untuk Akun utama) **tidak disentuh AgyHost** — conversation dan
+data core tetap di sana, update host tidak menghapusnya. Yang bisa
+hilang adalah state tampilan UI (daftar project/workspace) yang
+disimpan di storage host per profil
+(`%LOCALAPPDATA%\AgyHost\storage\<slug>.json` +
+`<slug>.sync.json`). Sejak v0.3.5 storage itu anti-wipe: hasil
+merge kosong tidak pernah menimpa file berisi, merge besar/file
+rusak dibackup dulu ke `<file>.bak`, snapshot file rusak jatuh ke
+backup, dan `localStorage.clear()` UI tidak memirror hapus kunci
+project/workspace.
+
+Kalau project tetap tidak tampil: (1) pastikan kamu masuk profil
+yang benar (Ctrl+Shift+A — Akun utama datanya sama dengan app
+resmi); (2) buka lagi folder workspace-nya dari UI (Open
+Workspace / tambah project), conversation lama di folder data
+resmi harusnya kebaca lagi; (3) cek devlog baris
+`nativeStorage snapshot host siap` (jumlah kunci) dan log host
+baris `storage ... total N kunci` — kalau totalnya 0 padahal
+sebelumnya ada isi, file `.bak` di folder storage bisa
+dikembalikan manual (tutup AgyHost, salin `<slug>.json.bak`
+menjadi `<slug>.json`).
+
 ## Opsi command line
 
 ```

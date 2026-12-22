@@ -396,6 +396,14 @@ pub fn build_shim(config: &ShimConfig) -> String {
   // (shim = initialization script). Kunci internal agyhost:
   // dikecualikan. Nilai tidak pernah masuk devlog, hanya nama kunci.
   var __agyLsRestoring = false;
+  var __agyLsWritten = {{}};
+  // Kunci state project/workspace/conversation tidak boleh ikut
+  // terhapus mirror saat UI memanggil localStorage.clear()
+  // (anti-wipe v0.3.5: Projects hilang sesudah update). Hapus
+  // eksplisit per kunci (removeItem) tetap dimirror apa adanya.
+  function __agyLsProtected(key) {{
+    return /project|workspace|conversation|recent/i.test(String(key));
+  }}
   function __agyLsMirror(key, value) {{
     if (__agyLsRestoring || !key || key.indexOf("agyhost:") === 0) {{ return; }}
     var changes = {{}};
@@ -413,6 +421,9 @@ pub fn build_shim(config: &ShimConfig) -> String {
       Object.keys(__agySyncItems).forEach(function (key) {{
         if (key.indexOf("__ls__:") === 0 && __agySyncItems[key] !== null) {{
           var lsKey = key.slice(7);
+          // Kunci yang sudah ditulis UI sesi ini menang; restore
+          // tidak menimpa nilai baru dengan snapshot lama.
+          if (__agyLsWritten[lsKey]) {{ return; }}
           if (window.localStorage.getItem(lsKey) !== String(__agySyncItems[key])) {{
             window.localStorage.setItem(lsKey, String(__agySyncItems[key]));
             restored.push(lsKey);
@@ -430,7 +441,10 @@ pub fn build_shim(config: &ShimConfig) -> String {
       for (var i = 0; i < window.localStorage.length; i++) {{
         var key = window.localStorage.key(i);
         if (key && key.indexOf("agyhost:") !== 0 &&
-            !Object.prototype.hasOwnProperty.call(__agySyncItems, "__ls__:" + key)) {{
+            (!Object.prototype.hasOwnProperty.call(__agySyncItems, "__ls__:" + key) ||
+             (__agyLsWritten[key] &&
+              String(__agySyncItems["__ls__:" + key]) !==
+                window.localStorage.getItem(key)))) {{
           captured["__ls__:" + key] = window.localStorage.getItem(key);
         }}
       }}
@@ -457,6 +471,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
       Storage.prototype.setItem = function (key, value) {{
         __agyLsSet.call(this, key, value);
         if (this === window.localStorage) {{
+          if (!__agyLsRestoring) {{ __agyLsWritten[String(key)] = true; }}
           __agyLsMirror(String(key), String(value));
         }}
       }};
@@ -472,7 +487,20 @@ pub fn build_shim(config: &ShimConfig) -> String {
           for (var i = 0; i < this.length; i++) {{ keys.push(this.key(i)); }}
         }}
         __agyLsClear.call(this);
-        keys.forEach(function (key) {{ __agyLsMirror(String(key), null); }});
+        // Mirror hapus hanya kunci yang memang ada sebelum clear,
+        // dan kunci project/workspace dilindungi: clear massal UI
+        // (mis. sesudah update) tidak boleh menghapus state itu
+        // dari storage host.
+        var skipped = [];
+        keys.forEach(function (key) {{
+          if (__agyLsProtected(key)) {{ skipped.push(String(key)); return; }}
+          __agyLsMirror(String(key), null);
+        }});
+        if (skipped.length > 0) {{
+          devlog("localStorage-mirror", "clear: " + skipped.length +
+            " kunci project/workspace dilindungi dari mirror hapus: " +
+            skipped.slice(0, 20).join(", "));
+        }}
       }};
     }}
   }} catch (e) {{ devlog("localStorage-mirror", "patch Storage gagal: " + e); }}
@@ -499,6 +527,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }});
     devlog("nativeStorage", "snapshot host siap: " +
       Object.keys(__agyStorageItems).length + " item profil " + __agyProfileSlug +
+      ", storage sinkron " + Object.keys(__agySyncItems).length + " kunci" +
       ", kunci: " + Object.keys(__agyStorageItems).slice(0, 20).join(", "));
   }}
   window.__agySetStorage = __agyStorageSetSnapshot;
@@ -1465,6 +1494,12 @@ mod tests {
         assert!(!shim.contains("Single-instance"));
         assert!(!shim.contains("Title bar terpadu"));
         assert!(!shim.contains(", null))"));
+        // Anti-wipe storage (v0.3.5): clear tidak memirror hapus
+        // kunci project/workspace, restore tidak menimpa kunci
+        // yang baru ditulis UI.
+        assert!(shim.contains("__agyLsProtected"));
+        assert!(shim.contains("dilindungi dari mirror hapus"));
+        assert!(shim.contains("__agyLsWritten"));
     }
 
     #[test]
