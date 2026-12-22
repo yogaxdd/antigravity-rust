@@ -1,5 +1,24 @@
 # Changelog AgyHost
 
+## v0.4.0 — 22 Des 2026
+
+- **Cek update tidak lagi dialog menakutkan**: curl tidak memakai
+  `-f` lagi (dulu HTTP error jadi "curl exit code: 22" tanpa
+  konteks). HTTP status + cuplikan body ditangkap dan
+  diklasifikasikan Bahasa Indonesia: 403 rate limit, 404, 429,
+  5xx server GitHub, DNS/offline/timeout/TLS. Retry sekali jeda
+  singkat untuk error sesaat, User-Agent jelas
+  (`Rustivity/<versi>`), hasil cek sukses di-cache 10 menit.
+  Cek background gagal hanya masuk log; dialog hanya untuk cek
+  manual tray/menu Rustivity.
+- **Fallback tanpa GitHub API**: bila API gagal (mis. rate
+  limit), cek update membaca feed Atom Releases, lalu halaman
+  HTML Releases, untuk tag terbaru. Asset URL mengikuti pola
+  `releases/download/<tag>/AgyHost-windows-portable.zip`.
+  Jalur fallback tidak punya digest API, jadi banner-nya
+  mengarahkan **Buka halaman Releases** — update otomatis
+  tidak dipasang tanpa verifikasi SHA-256.
+
 ## v0.3.9 — 22 Des 2026
 
 - **Discord RPC deteksi agresif**: scan dokumen utama + iframe same-origin UI core tiap 1 detik. Project dari breadcrumb header, folder sidebar berisi conversation aktif, atau document.title (nama chat tidak dipakai). Model dari pola nama model di seluruh UI, prioritas area input bawah. Devlog mencatat kandidat project/model buat diagnosis; fallback tidak menimpa nilai yang sudah terdeteksi.

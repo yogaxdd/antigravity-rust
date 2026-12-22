@@ -19,6 +19,14 @@
 //!
 //! Cek update gagal (offline/rate limit) hanya dicatat di log dan
 //! tidak mengganggu UI; cek manual dari tray/CLI melaporkan hasilnya.
+//!
+//! v0.4.0: curl tidak lagi memakai `-f` (exit 22 tanpa konteks).
+//! HTTP status + cuplikan body ditangkap dan diklasifikasikan
+//! (403 rate limit / 404 / 429 / 5xx / offline). Bila API gagal,
+//! fallback tanpa API membaca feed Atom Releases, lalu halaman
+//! HTML Releases. Hasil fallback tidak punya digest API, jadi
+//! update-nya TIDAK dipasang otomatis: user diarahkan membuka
+//! halaman Releases. Install tetap wajib verifikasi SHA-256.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -30,6 +38,13 @@ use crate::provision;
 pub const RELEASES_API: &str =
     "https://api.github.com/repos/yogaxdd/antigravity-rust/releases?per_page=20";
 pub const RELEASES_PAGE: &str = "https://github.com/yogaxdd/antigravity-rust/releases";
+pub const RELEASES_ATOM: &str = "https://github.com/yogaxdd/antigravity-rust/releases.atom";
+const USER_AGENT: &str = concat!(
+    "Rustivity/",
+    env!("CARGO_PKG_VERSION"),
+    " (AgyHost; +https://github.com/yogaxdd/antigravity-rust)"
+);
+const HTTP_STATUS_MARKER: &str = "\n__AGY_HTTP_STATUS__:";
 const ASSET_NAME: &str = "AgyHost-windows-portable.zip";
 const DOWNLOAD_PREFIX: &str = "https://github.com/yogaxdd/antigravity-rust/releases/download/";
 
@@ -432,42 +447,461 @@ pub fn latest_tag(raw_json: &str) -> Option<String> {
     best.map(|(_, v)| v)
 }
 
-/// Ambil list releases dari API GitHub via curl.exe bawaan Windows.
-/// Err = offline/rate limit/dll; pemanggil background cukup log.
-pub fn fetch_releases() -> Result<String, String> {
+/// Error fetch terstruktur: pesan siap tampil (Bahasa Indonesia,
+/// tidak menakutkan) + apakah layak di-retry sekali.
+#[derive(Debug, Clone)]
+struct FetchError {
+    message: String,
+    retryable: bool,
+}
+
+impl FetchError {
+    fn new(message: String, retryable: bool) -> Self {
+        Self { message, retryable }
+    }
+}
+
+/// Cuplikan body satu baris, maks ~180 char, buat konteks error.
+/// Body GitHub (mis. JSON rate limit) membantu diagnosis; tidak
+/// pernah berisi kredensial kita karena request-nya tanpa auth.
+fn body_snippet(body: &str) -> String {
+    let one_line: String = body
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    let trimmed = one_line.trim();
+    let mut out: String = trimmed.chars().take(180).collect();
+    if trimmed.chars().count() > 180 {
+        out.push('…');
+    }
+    out
+}
+
+/// Klasifikasi HTTP error dari GitHub jadi pesan Indonesia jelas.
+/// `source` = "GitHub API" / "feed Atom Releases" / "halaman Releases".
+fn classify_http_error(source: &str, status: u16, body: &str) -> FetchError {
+    let lower = body.to_ascii_lowercase();
+    let snippet = body_snippet(body);
+    let detail = if snippet.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nDetail dari GitHub: {snippet}")
+    };
+    match status {
+        403 if lower.contains("rate limit") => FetchError::new(
+            format!(
+                "{source} kena rate limit GitHub (HTTP 403). Ini batas \
+                 request tanpa login dari alamat IP ini, bukan error di \
+                 Rustivity. Tunggu beberapa menit lalu coba lagi, atau \
+                 buka halaman Releases manual:\n{RELEASES_PAGE}{detail}"
+            ),
+            false,
+        ),
+        403 => FetchError::new(
+            format!(
+                "{source} menolak request (HTTP 403). Bisa jadi rate \
+                 limit atau pembatasan GitHub sementara. Coba lagi \
+                 nanti, atau buka halaman Releases manual:\n\
+                 {RELEASES_PAGE}{detail}"
+            ),
+            false,
+        ),
+        404 => FetchError::new(
+            format!(
+                "{source} tidak ditemukan (HTTP 404). URL rilis mungkin \
+                 berubah. Buka halaman Releases manual:\n\
+                 {RELEASES_PAGE}{detail}"
+            ),
+            false,
+        ),
+        429 => FetchError::new(
+            format!(
+                "{source} kena rate limit GitHub (HTTP 429). Tunggu \
+                 beberapa menit lalu coba lagi, atau buka halaman \
+                 Releases manual:\n{RELEASES_PAGE}{detail}"
+            ),
+            true,
+        ),
+        500..=599 => FetchError::new(
+            format!(
+                "Server GitHub sedang bermasalah (HTTP {status} dari \
+                 {source}). Ini gangguan di sisi GitHub; coba lagi \
+                 beberapa menit lagi.{detail}"
+            ),
+            true,
+        ),
+        _ => FetchError::new(
+            format!(
+                "{source} membalas HTTP {status}. Coba lagi nanti, atau \
+                 buka halaman Releases manual:\n{RELEASES_PAGE}{detail}"
+            ),
+            false,
+        ),
+    }
+}
+
+/// Klasifikasi kegagalan curl tanpa HTTP status (jaringan).
+/// Exit 22 = HTTP error (mode -f lama); sekarang tidak dipakai,
+/// tapi tetap diklasifikasikan jujur bila muncul.
+fn classify_curl_exit(source: &str, code: Option<i32>, stderr: &str) -> FetchError {
+    let snippet = body_snippet(stderr);
+    let detail = if snippet.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nDetail curl: {snippet}")
+    };
+    match code {
+        Some(6) => FetchError::new(
+            format!(
+                "Tidak bisa menemukan alamat GitHub (DNS gagal) saat \
+                 menghubungi {source}. Cek koneksi internet/DNS, lalu \
+                 coba lagi.{detail}"
+            ),
+            true,
+        ),
+        Some(7) => FetchError::new(
+            format!(
+                "Tidak bisa tersambung ke GitHub ({source}). Kemungkinan \
+                 offline atau jaringan memblokir github.com. Cek \
+                 koneksi, lalu coba lagi.{detail}"
+            ),
+            true,
+        ),
+        Some(22) => FetchError::new(
+            format!(
+                "GitHub membalas error HTTP ke {source} (curl exit 22) \
+                 tanpa status yang terbaca. Coba lagi nanti, atau buka \
+                 halaman Releases manual:\n{RELEASES_PAGE}{detail}"
+            ),
+            true,
+        ),
+        Some(28) => FetchError::new(
+            format!(
+                "Koneksi ke GitHub ({source}) timeout. Jaringan mungkin \
+                 lambat; coba lagi.{detail}"
+            ),
+            true,
+        ),
+        Some(35) | Some(51) | Some(60) => FetchError::new(
+            format!(
+                "Koneksi aman (TLS) ke GitHub ({source}) gagal. Cek jam \
+                 sistem dan antivirus/proxy yang mencegat HTTPS, lalu \
+                 coba lagi.{detail}"
+            ),
+            false,
+        ),
+        Some(other) => FetchError::new(
+            format!(
+                "Gagal menghubungi {source} (curl exit {other}). \
+                 Kemungkinan offline. Cek koneksi, lalu coba lagi.{detail}"
+            ),
+            true,
+        ),
+        None => FetchError::new(
+            format!(
+                "Gagal menghubungi {source} (curl berhenti tanpa kode). \
+                 Cek koneksi, lalu coba lagi.{detail}"
+            ),
+            true,
+        ),
+    }
+}
+
+/// Pisahkan body dan HTTP status dari output curl `-w` marker.
+fn split_http_status(raw: &str) -> Option<(&str, u16)> {
+    let idx = raw.rfind(HTTP_STATUS_MARKER)?;
+    let status: u16 = raw[idx + HTTP_STATUS_MARKER.len()..].trim().parse().ok()?;
+    Some((&raw[..idx], status))
+}
+
+/// Satu kali GET via curl.exe bawaan Windows, tanpa `-f` supaya
+/// HTTP status + body error tetap tertangkap.
+fn fetch_url_once(source: &str, url: &str, accept: &str) -> Result<String, FetchError> {
+    let write_out = format!("{HTTP_STATUS_MARKER}%{{http_code}}");
     let output = crate::win::hidden_command("curl.exe")
         .args([
-            "-fsSL",
+            "-sSL",
+            "--connect-timeout",
+            "10",
             "--max-time",
             "20",
             "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "X-GitHub-Api-Version: 2022-11-28",
+            accept,
             "-A",
-            concat!("AgyHost/", env!("CARGO_PKG_VERSION")),
-            RELEASES_API,
+            USER_AGENT,
+            "-w",
+            &write_out,
+            url,
         ])
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("Gagal menjalankan curl.exe bawaan Windows: {e}"))?;
+        .map_err(|e| {
+            FetchError::new(
+                format!("Gagal menjalankan curl.exe bawaan Windows: {e}"),
+                false,
+            )
+        })?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.status.success() {
-        return Err(format!(
-            "Cek update gagal: GitHub API tidak terjangkau (curl status {}). \
-             Mungkin offline atau kena rate limit.",
-            output.status
+        // Bila status HTTP tetap terbaca, klasifikasi dari status itu
+        // lebih informatif daripada exit code curl.
+        if let Some((body, status)) = split_http_status(&stdout) {
+            if !(200..300).contains(&status) {
+                return Err(classify_http_error(source, status, body));
+            }
+        }
+        return Err(classify_curl_exit(
+            source,
+            output.status.code(),
+            &String::from_utf8_lossy(&output.stderr),
         ));
     }
-    if output.stdout.len() > 8 * 1024 * 1024 {
-        return Err("Respons GitHub API terlalu besar, ditolak.".to_string());
+    let Some((body, status)) = split_http_status(&stdout) else {
+        return Err(FetchError::new(
+            format!(
+                "Respons {source} tidak bisa dibaca (status HTTP hilang). \
+                 Coba lagi nanti."
+            ),
+            true,
+        ));
+    };
+    if !(200..300).contains(&status) {
+        return Err(classify_http_error(source, status, body));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    if body.len() > 8 * 1024 * 1024 {
+        return Err(FetchError::new(
+            format!("Respons {source} terlalu besar, ditolak demi keamanan."),
+            false,
+        ));
+    }
+    Ok(body.to_string())
+}
+
+/// GET dengan retry sekali jeda singkat untuk error yang layak
+/// diulang (timeout/5xx/429/jaringan sesaat).
+fn fetch_url(source: &str, url: &str, accept: &str) -> Result<String, String> {
+    match fetch_url_once(source, url, accept) {
+        Ok(body) => Ok(body),
+        Err(first) if first.retryable => {
+            host_log!(
+                "cek update: {source} gagal, retry sekali: {}",
+                first.message.lines().next().unwrap_or("")
+            );
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            fetch_url_once(source, url, accept).map_err(|e| e.message)
+        }
+        Err(first) => Err(first.message),
+    }
+}
+
+/// Ambil list releases dari API GitHub via curl.exe bawaan Windows.
+pub fn fetch_releases() -> Result<String, String> {
+    // Header versi API GitHub tetap dikirim lewat Accept gabungan
+    // tidak bisa dua -H di helper ini; Accept JSON cukup, API
+    // version default GitHub stabil untuk endpoint releases.
+    fetch_url(
+        "GitHub API",
+        RELEASES_API,
+        "Accept: application/vnd.github+json",
+    )
+}
+
+/// Ekstrak semua tag rilis dari teks Atom/HTML: pola
+/// `releases/tag/<tag>` dan `releases/download/<tag>/...`.
+/// Tag divalidasi semver; duplikat dibuang urutan kemunculan.
+pub fn extract_release_tags(text: &str) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    // Atom GitHub: link alternate releases/tag/<tag> dan id
+    // tag:github.com,2008:Repository/<id>/<tag>. HTML: href
+    // releases/tag/<tag> dan releases/download/<tag>/...
+    for marker in ["releases/tag/", "releases/download/"] {
+        let mut rest = text;
+        while let Some(idx) = rest.find(marker) {
+            let after = &rest[idx + marker.len()..];
+            let tag: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+                .collect();
+            if SemVer::parse(&tag).is_some() && !tags.contains(&tag) {
+                tags.push(tag);
+            }
+            rest = after;
+        }
+    }
+    let mut rest = text;
+    while let Some(idx) = rest.find("Repository/") {
+        let after = &rest[idx + "Repository/".len()..];
+        if let Some((_, tag_part)) = after.split_once('/') {
+            let tag: String = tag_part
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+                .collect();
+            if SemVer::parse(&tag).is_some() && !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        rest = after;
+    }
+    tags
+}
+
+/// Pilih update dari daftar tag fallback (Atom/HTML). Digest tidak
+/// tersedia di jalur ini, jadi `digest: None` dan perform_update
+/// akan menolak install otomatis (user diarahkan ke Releases).
+pub fn select_fallback_update(tags: &[String], current: &str) -> Option<UpdateInfo> {
+    let current_ver = SemVer::parse(current)?;
+    let mut best: Option<(SemVer, String)> = None;
+    for tag in tags {
+        let Some(version) = SemVer::parse(tag) else {
+            continue;
+        };
+        if version <= current_ver {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(v, _)| version > *v) {
+            best = Some((version, tag.clone()));
+        }
+    }
+    let (_, tag) = best?;
+    Some(UpdateInfo {
+        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        download_url: format!("{DOWNLOAD_PREFIX}{tag}/{ASSET_NAME}"),
+        digest: None,
+        html_url: format!("{RELEASES_PAGE}/tag/{tag}"),
+        tag,
+    })
+}
+
+/// Tag tertinggi dari daftar tag fallback, apa pun hubungannya
+/// dengan versi berjalan (untuk --check-update).
+pub fn latest_fallback_tag(tags: &[String]) -> Option<String> {
+    let mut best: Option<(SemVer, String)> = None;
+    for tag in tags {
+        if let Some(version) = SemVer::parse(tag) {
+            if best.as_ref().is_none_or(|(v, _)| version > *v) {
+                best = Some((version, tag.trim_start_matches(['v', 'V']).to_string()));
+            }
+        }
+    }
+    best.map(|(_, v)| v)
+}
+
+/// Hasil cek update lengkap: versi terbaru yang terlihat, update
+/// yang bisa ditawarkan (bila lebih baru), dan sumber datanya.
+#[derive(Debug, Clone)]
+pub struct CheckOutcome {
+    pub latest: Option<String>,
+    pub update: Option<UpdateInfo>,
+    /// "GitHub API" / "feed Atom Releases" / "halaman Releases".
+    pub source: &'static str,
+}
+
+fn check_via_api() -> Result<CheckOutcome, String> {
+    let raw = fetch_releases()?;
+    Ok(CheckOutcome {
+        latest: latest_tag(&raw),
+        update: select_update(&raw, current_version()),
+        source: "GitHub API",
+    })
+}
+
+fn check_via_fallback(
+    source: &'static str,
+    url: &str,
+    accept: &str,
+) -> Result<CheckOutcome, String> {
+    let raw = fetch_url(source, url, accept)?;
+    let tags = extract_release_tags(&raw);
+    if tags.is_empty() {
+        return Err(format!(
+            "{source} terbaca tapi tidak ada tag rilis valid di dalamnya. \
+             Buka halaman Releases manual:\n{RELEASES_PAGE}"
+        ));
+    }
+    Ok(CheckOutcome {
+        latest: latest_fallback_tag(&tags),
+        update: select_fallback_update(&tags, current_version()),
+        source,
+    })
+}
+
+/// Cek update tanpa cache: API dulu, gagal -> Atom, gagal -> HTML.
+/// Semua gagal = pesan gabungan yang jelas (manual boleh dialog,
+/// background cukup log oleh pemanggil).
+pub fn check_for_update_fresh() -> Result<CheckOutcome, String> {
+    let api_err = match check_via_api() {
+        Ok(outcome) => return Ok(outcome),
+        Err(e) => e,
+    };
+    host_log!(
+        "cek update: GitHub API gagal, coba fallback Atom: {}",
+        api_err.lines().next().unwrap_or("")
+    );
+    let atom_err = match check_via_fallback(
+        "feed Atom Releases",
+        RELEASES_ATOM,
+        "Accept: application/atom+xml",
+    ) {
+        Ok(outcome) => {
+            host_log!("cek update: fallback Atom berhasil");
+            return Ok(outcome);
+        }
+        Err(e) => e,
+    };
+    host_log!(
+        "cek update: fallback Atom gagal, coba halaman HTML: {}",
+        atom_err.lines().next().unwrap_or("")
+    );
+    match check_via_fallback("halaman Releases", RELEASES_PAGE, "Accept: text/html") {
+        Ok(outcome) => {
+            host_log!("cek update: fallback halaman Releases berhasil");
+            Ok(outcome)
+        }
+        Err(html_err) => Err(format!(
+            "Cek update belum berhasil. Rustivity tetap bisa dipakai \
+             seperti biasa; coba lagi nanti atau buka halaman Releases \
+             manual:\n{RELEASES_PAGE}\n\n\
+             — GitHub API: {}\n\
+             — Feed Atom: {}\n\
+             — Halaman Releases: {}",
+            api_err.lines().next().unwrap_or("gagal"),
+            atom_err.lines().next().unwrap_or("gagal"),
+            html_err.lines().next().unwrap_or("gagal"),
+        )),
+    }
+}
+
+// Cache hasil cek terakhir (sukses saja) supaya cek background
+// berulang tidak menghajar GitHub / kena rate limit. Cek manual
+// memakai jalur fresh.
+static CHECK_CACHE: std::sync::Mutex<Option<(std::time::Instant, CheckOutcome)>> =
+    std::sync::Mutex::new(None);
+const CHECK_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Cek update dengan cache 10 menit untuk hasil sukses terakhir.
+pub fn check_outcome_cached() -> Result<CheckOutcome, String> {
+    if let Ok(cache) = CHECK_CACHE.lock() {
+        if let Some((at, outcome)) = cache.as_ref() {
+            if at.elapsed() < CHECK_CACHE_TTL {
+                host_log!(
+                    "cek update: pakai cache hasil cek terakhir ({})",
+                    outcome.source
+                );
+                return Ok(outcome.clone());
+            }
+        }
+    }
+    let outcome = check_for_update_fresh()?;
+    if let Ok(mut cache) = CHECK_CACHE.lock() {
+        *cache = Some((std::time::Instant::now(), outcome.clone()));
+    }
+    Ok(outcome)
 }
 
 /// Cek update sekali: Ok(Some) = ada versi baru, Ok(None) = terbaru.
+/// Memakai cache; cek manual sebaiknya `check_for_update_fresh`.
 pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
-    let raw = fetch_releases()?;
-    Ok(select_update(&raw, current_version()))
+    Ok(check_outcome_cached()?.update)
 }
 
 // ---- SHA-256 murni (tanpa crate) untuk verifikasi digest ZIP ----
@@ -555,9 +989,12 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub fn verify_digest(digest: Option<&str>, data: &[u8]) -> Result<(), String> {
     let Some(digest) = digest else {
         return Err(
-            "GitHub API tidak menyediakan digest SHA-256 untuk asset update ini.\n\n\
-             Update dibatalkan: AgyHost tidak memasang update tanpa verifikasi. \
-             Download manual dari halaman Releases bila tetap mau."
+            "Digest SHA-256 asset update ini tidak tersedia (cek update \
+             lewat jalur fallback tanpa GitHub API, atau API tidak \
+             menyediakannya).\n\n\
+             Update otomatis dibatalkan: Rustivity tidak memasang update \
+             tanpa verifikasi. Buka halaman Releases dan download manual \
+             bila tetap mau:\nhttps://github.com/yogaxdd/antigravity-rust/releases"
                 .to_string(),
         );
     };
@@ -905,5 +1342,106 @@ mod tests {
         // Format salah = tolak.
         assert!(verify_digest(Some("md5:abc"), data).is_err());
         assert!(verify_digest(Some("sha256:xyz"), data).is_err());
+    }
+    #[test]
+    fn classify_http_errors() {
+        let rate = classify_http_error(
+            "GitHub API",
+            403,
+            r#"{"message":"API rate limit exceeded for 1.2.3.4."}"#,
+        );
+        assert!(rate.message.contains("rate limit"));
+        assert!(rate.message.contains("HTTP 403"));
+        assert!(!rate.retryable);
+
+        let forbidden = classify_http_error("GitHub API", 403, "Forbidden");
+        assert!(forbidden.message.contains("HTTP 403"));
+
+        let not_found = classify_http_error("feed Atom Releases", 404, "Not Found");
+        assert!(not_found.message.contains("HTTP 404"));
+        assert!(!not_found.retryable);
+
+        let server = classify_http_error("GitHub API", 503, "Service Unavailable");
+        assert!(server.message.contains("Server GitHub"));
+        assert!(server.retryable);
+
+        let too_many = classify_http_error("GitHub API", 429, "");
+        assert!(too_many.message.contains("429"));
+        assert!(too_many.retryable);
+    }
+
+    #[test]
+    fn classify_curl_exits() {
+        // Exit 22 lama tidak lagi jadi pesan generik menakutkan.
+        let http = classify_curl_exit("GitHub API", Some(22), "curl: (22) error 403");
+        assert!(http.message.contains("exit 22"));
+        assert!(http.retryable);
+        assert!(classify_curl_exit("GitHub API", Some(6), "")
+            .message
+            .contains("DNS"));
+        assert!(classify_curl_exit("GitHub API", Some(7), "")
+            .message
+            .contains("offline"));
+        assert!(classify_curl_exit("GitHub API", Some(28), "")
+            .message
+            .contains("timeout"));
+        assert!(classify_curl_exit("GitHub API", Some(60), "")
+            .message
+            .contains("TLS"));
+    }
+
+    #[test]
+    fn split_status_marker() {
+        let raw = format!("{{\"ok\":true}}{HTTP_STATUS_MARKER}200");
+        let (body, status) = split_http_status(&raw).unwrap();
+        assert_eq!(body, "{\"ok\":true}");
+        assert_eq!(status, 200);
+        assert!(split_http_status("tanpa marker").is_none());
+    }
+
+    const ATOM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry><id>tag:github.com,2008:Repository/1/v0.4.0</id>
+    <link rel="alternate" type="text/html"
+      href="https://github.com/yogaxdd/antigravity-rust/releases/tag/v0.4.0"/>
+    <title>v0.4.0</title></entry>
+  <entry><id>tag:github.com,2008:Repository/1/v0.3.9</id>
+    <link rel="alternate" type="text/html"
+      href="https://github.com/yogaxdd/antigravity-rust/releases/tag/v0.3.9"/>
+    <title>v0.3.9</title></entry>
+</feed>"#;
+
+    const RELEASES_HTML: &str = r#"<html><body>
+      <a href="/yogaxdd/antigravity-rust/releases/tag/v0.4.1">v0.4.1</a>
+      <a href="/yogaxdd/antigravity-rust/releases/download/v0.4.1/AgyHost-windows-portable.zip">zip</a>
+      <a href="/yogaxdd/antigravity-rust/releases/tag/v0.3.9">v0.3.9</a>
+      <a href="/yogaxdd/antigravity-rust/releases/tag/bukan-versi">x</a>
+    </body></html>"#;
+
+    #[test]
+    fn parse_atom_and_html_fallback() {
+        let atom_tags = extract_release_tags(ATOM);
+        assert_eq!(atom_tags, vec!["v0.4.0", "v0.3.9"]);
+        let info = select_fallback_update(&atom_tags, "0.3.9").unwrap();
+        assert_eq!(info.version, "0.4.0");
+        assert_eq!(
+            info.download_url,
+            "https://github.com/yogaxdd/antigravity-rust/releases/download/v0.4.0/AgyHost-windows-portable.zip"
+        );
+        // Fallback tanpa digest: install otomatis wajib ditolak.
+        assert!(info.digest.is_none());
+        assert!(verify_digest(info.digest.as_deref(), b"zip").is_err());
+        assert!(select_fallback_update(&atom_tags, "0.4.0").is_none());
+        assert_eq!(latest_fallback_tag(&atom_tags).as_deref(), Some("0.4.0"));
+
+        let html_tags = extract_release_tags(RELEASES_HTML);
+        assert_eq!(html_tags, vec!["v0.4.1", "v0.3.9"]);
+        let info = select_fallback_update(&html_tags, "0.4.0").unwrap();
+        assert_eq!(info.version, "0.4.1");
+        assert_eq!(
+            info.html_url,
+            "https://github.com/yogaxdd/antigravity-rust/releases/tag/v0.4.1"
+        );
+        assert!(extract_release_tags("<html>kosong</html>").is_empty());
     }
 }

@@ -151,7 +151,13 @@ core profil yang belum selesai login.
   sekarang**: ZIP diunduh, SHA-256 diverifikasi terhadap digest API
   GitHub, exe diganti, AgyHost restart sendiri. Tidak pernah update
   otomatis tanpa klik. Pengguna v0.2.0 update manual sekali ke
-  v0.2.1+ karena versi itu belum punya updater.
+  v0.2.1+ karena versi itu belum punya updater. Bila GitHub API
+  gagal (mis. rate limit HTTP 403), cek update jatuh ke feed Atom
+  lalu halaman HTML Releases; jalur fallback itu tidak punya
+  digest, jadi banner mengarahkan download manual dari halaman
+  Releases — install otomatis tetap wajib verifikasi SHA-256.
+  Cek background yang gagal hanya masuk log, tidak ada dialog;
+  dialog hasil hanya untuk cek manual tray/menu Rustivity.
 - **Devlog** — tombol kecil **devlog** di pojok kanan bawah, atau
   **Ctrl+Shift+L**: panel log UI (console, error JS + stack,
   request gagal, cek root UI) dengan tombol Salin. Log host lengkap

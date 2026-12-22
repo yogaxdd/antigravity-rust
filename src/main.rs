@@ -886,18 +886,25 @@ fn main() {
     if args.check_update {
         win::attach_parent_console();
         println!("AgyHost v{}", update::current_version());
-        match update::fetch_releases() {
-            Ok(raw) => {
-                match update::latest_tag(&raw) {
+        match update::check_for_update_fresh() {
+            Ok(outcome) => {
+                println!("Sumber cek: {}", outcome.source);
+                match outcome.latest {
                     Some(latest) => println!("Terbaru di GitHub Releases: v{latest}"),
                     None => println!("Tidak ada rilis valid di GitHub Releases."),
                 }
-                match update::select_update(&raw, update::current_version()) {
+                match outcome.update {
                     Some(info) => {
                         println!("Update tersedia: v{}", info.version);
                         println!("Download: {}", info.download_url);
                         println!("Catatan rilis: {}", info.html_url);
-                        println!("Atau buka AgyHost dan klik Update sekarang di banner.");
+                        if info.digest.is_some() {
+                            println!("Atau buka AgyHost dan klik Update sekarang di banner.");
+                        } else {
+                            println!(
+                                "Digest API tidak tersedia (jalur fallback):                                  update otomatis tidak dipasang tanpa verifikasi,                                  download manual dari halaman Releases."
+                            );
+                        }
                     }
                     None => println!("Sudah versi terbaru."),
                 }
@@ -1342,7 +1349,10 @@ fn main() {
                 if !state.update_dismissed {
                     if let Some(info) = &state.pending_update {
                         let _ = webview
-                            .evaluate_script(&splash::show_update_banner_js(&info.version));
+                            .evaluate_script(&splash::show_update_banner_js(
+                                &info.version,
+                                info.digest.is_some(),
+                            ));
                     }
                 }
             }};
@@ -1771,7 +1781,8 @@ fn main() {
                 host_log!("cek update manual dari menu Rustivity");
                 let check_proxy = proxy.clone();
                 std::thread::spawn(move || {
-                    let result = update::check_for_update();
+                    let result =
+                        update::check_for_update_fresh().map(|outcome| outcome.update);
                     let _ = check_proxy
                         .send_event(UserEvent::UpdateCheckDone(result, true));
                 });
@@ -2036,7 +2047,8 @@ fn main() {
                     host_log!("cek update manual dari tray");
                     let check_proxy = proxy.clone();
                     std::thread::spawn(move || {
-                        let result = update::check_for_update();
+                        let result =
+                            update::check_for_update_fresh().map(|outcome| outcome.update);
                         let _ = check_proxy
                             .send_event(UserEvent::UpdateCheckDone(result, true));
                     });

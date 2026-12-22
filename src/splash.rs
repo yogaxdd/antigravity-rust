@@ -464,7 +464,27 @@ fn js_escape(raw: &str) -> String {
 /// JS banner update (kanan bawah, gaya splash). Dibuat dinamis supaya
 /// bisa tampil di splash, pemilih profil, maupun di atas UI core.
 /// Tombol: Update sekarang (ipc update:now), Nanti (update:dismiss).
-pub fn show_update_banner_js(version: &str) -> String {
+pub fn show_update_banner_js(version: &str, verified: bool) -> String {
+    // verified=false: cek update lewat fallback tanpa digest API.
+    // Banner mengarahkan ke halaman Releases, bukan install otomatis
+    // tanpa verifikasi SHA-256.
+    let (text, button, ipc, busy) = if verified {
+        (
+            format!("AgyHost v{version} tersedia."),
+            "Update sekarang",
+            "update:now",
+            "Mengunduh…",
+        )
+    } else {
+        (
+            format!(
+                "AgyHost v{version} tersedia. Digest verifikasi tidak                  tersedia dari jalur fallback, jadi update otomatis                  tidak dipasang. Download manual dari halaman Releases."
+            ),
+            "Buka halaman Releases",
+            "update:openReleases",
+            "Membuka…",
+        )
+    };
     format!(
         r#"(function(){{
   // Sudah di-dismiss user di halaman ini: jangan hidupkan lagi
@@ -484,10 +504,10 @@ pub fn show_update_banner_js(version: &str) -> String {
   d.innerHTML='<button id="agy-update-close" title="Tutup" style="float:right;background:transparent;'
     +'color:#ffd9c9;border:0;font-size:16px;line-height:1;cursor:pointer;padding:0 0 6px 10px">&times;</button>'
     +'<div id="agy-update-text" style="margin-bottom:10px;line-height:1.45">'
-    +'AgyHost v{version} tersedia.</div>'
+    +'{text}</div>'
     +'<button id="agy-update-now" style="background:#f77f00;color:#2b0306;border:0;'
     +'border-radius:999px;padding:7px 16px;font-weight:600;cursor:pointer;margin-right:8px">'
-    +'Update sekarang</button>'
+    +'{button}</button>'
     +'<button id="agy-update-later" style="background:rgba(109,8,16,.8);color:#fff5f0;'
     +'border:1px solid rgba(255,140,90,.5);border-radius:999px;padding:7px 16px;cursor:pointer">Nanti</button>';
   document.body.appendChild(d);
@@ -501,14 +521,18 @@ pub fn show_update_banner_js(version: &str) -> String {
     agyIpc('update:dismiss');
   }}
   document.getElementById('agy-update-now').onclick=function(){{
-    this.disabled=true;this.textContent='Mengunduh…';
+    this.disabled=true;this.textContent='{busy}';
     document.getElementById('agy-update-later').style.display='none';
-    agyIpc('update:now');
+    agyIpc('{ipc}');
   }};
   document.getElementById('agy-update-later').onclick=dismiss;
   document.getElementById('agy-update-close').onclick=dismiss;
 }})();"#,
-        version = js_escape(version)
+        version = js_escape(version),
+        text = js_escape(&text),
+        button = button,
+        ipc = ipc,
+        busy = busy
     )
 }
 
@@ -561,7 +585,7 @@ mod update_banner_tests {
 
     #[test]
     fn banner_js_has_actions_and_version() {
-        let js = show_update_banner_js("0.2.1");
+        let js = show_update_banner_js("0.2.1", true);
         assert!(js.contains("AgyHost v0.2.1 tersedia"));
         assert!(js.contains("Update sekarang"));
         assert!(js.contains("update:now"));
@@ -573,6 +597,13 @@ mod update_banner_tests {
         assert!(js.contains("d.remove()"));
         assert!(js.contains("__agyUpdateDismissed"));
         assert!(!js.contains("display='none';agyIpc('update:dismiss')"));
+        // Fallback tanpa digest: banner ke halaman Releases, bukan
+        // install otomatis tanpa verifikasi.
+        let fb = show_update_banner_js("0.4.0", false);
+        assert!(fb.contains("Buka halaman Releases"));
+        assert!(fb.contains("update:openReleases"));
+        assert!(fb.contains("tidak dipasang"));
+        assert!(!fb.contains("update:now"));
         let err = show_update_error_js("gagal \"x\"");
         assert!(err.contains("Buka halaman Releases"));
         assert!(err.contains("update:openReleases"));
