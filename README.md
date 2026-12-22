@@ -13,8 +13,13 @@ sepenuhnya.
 menjalankan `language_server.exe` dari instalasi Antigravity resmi di PC
 kamu sendiri. Tanpa Antigravity resmi terinstall, AgyHost tidak bisa jalan.
 
-Status: **prototipe v0.1, belum terverifikasi di Windows asli.** Lihat
-daftar "Belum terverifikasi" di bawah sebelum berharap banyak.
+Status: **prototipe v0.1.1.** Tes pertama di LOQ (22 Des 2026): jendela
+terbuka dan core berhasil spawn, tapi WebView2 menampilkan
+`ERR_SSL_PROTOCOL_ERROR` — core ternyata melayani plain HTTP di port
+loopback-nya, bukan HTTPS self-signed seperti asumsi v0.1. v0.1.1
+mem-probe skema (http/https) sebelum navigasi dan membuka splash gelap
+bergaya Antigravity selama core menyala. UI core kebuka penuh setelah
+probe **belum terverifikasi**; lihat daftar di bawah.
 
 ## Kenapa
 
@@ -46,13 +51,19 @@ dan pernah dibuka normal minimal sekali.
      (layout baru), atau
    - `...\resources\app\extensions\antigravity\bin\language_server_windows_x64.exe`
      (layout lama).
-3. Core di-spawn dengan flag yang sama seperti host Electron resmi
+3. Jendela "Antigravity" langsung terbuka dengan splash gelap inline
+   (logo orbit+A buatan sendiri, status Bahasa Indonesia). Core di-spawn
+   di background dengan flag yang sama seperti host Electron resmi
    (`--standalone`, `--https_server_port 0`, `--csrf_token <uuid>`,
    `--app_data_dir antigravity`, `--enable_sidecars`, dll), port loopback
    dibaca dari output core / log
-   `%APPDATA%\Antigravity\logs\language_server.log`, lalu UI core dibuka
-   di jendela WebView2.
-4. Tutup jendela = core dimatikan (kill manual + Windows job object
+   `%APPDATA%\Antigravity\logs\language_server.log`, lalu skema UI
+   di-probe (GET HTTP polos tanpa csrf: respons `HTTP/...` = plain HTTP,
+   byte non-HTTP/koneksi ditutup = HTTPS) dan WebView2 dinavigasi ke
+   origin hasil probe. Hasil probe tercatat di log host.
+4. Core gagal/timeout/mati di tengah jalan = halaman error inline gaya
+   sama (pesan + lokasi log + tombol Coba lagi), bukan dialog polos.
+5. Tutup jendela = core dimatikan (kill manual + Windows job object
    `KILL_ON_JOB_CLOSE`, jadi host crash pun core tidak jadi orphan).
 
 Opsi command line:
@@ -94,15 +105,27 @@ background panjang (dev server, watcher, test runner).
 
 ## Risiko sertifikat loopback
 
-Core menyajikan UI lewat `https://127.0.0.1:<port>` dengan sertifikat
-self-signed, yang ditolak WebView2 secara default. wry tidak mengekspos
-event `ServerCertificateErrorDetected` WebView2 untuk mengizinkan hanya
-origin `127.0.0.1`, jadi v0.1 memakai argumen browser
-`--ignore-certificate-errors` untuk seluruh WebView host ini.
+Skema UI core tidak diasumsikan lagi sejak v0.1.1: host mem-probe port
+loopback core sebelum navigasi. Tes LOQ pertama membuktikan core bisa
+melayani plain HTTP (v0.1 yang memaksa https kena
+`ERR_SSL_PROTOCOL_ERROR`). Bila core versi lain melayani HTTPS
+self-signed, WebView2 menolaknya secara default dan wry tidak
+mengekspos event `ServerCertificateErrorDetected` untuk mengizinkan
+hanya origin `127.0.0.1`.
+
+Argumen browser `--ignore-certificate-errors` **dipertahankan** di
+v0.1.1 dengan alasan: argumen WebView2 harus ditentukan saat WebView
+dibuat, padahal splash harus tampil sebelum core spawn dan skema baru
+diketahui setelah probe. Bila hasil probe HTTP, argumen ini tidak
+berpengaruh ke UI utama (tidak ada TLS ke loopback) dan hanya
+menyentuh subresource https di dalam UI; bila HTTPS, argumen ini yang
+membuat UI bisa dibuka sama sekali.
 
 Mitigasi yang sudah dipasang:
 
-- Navigasi top-level dikunci ke `https://127.0.0.1:<port core>` saja.
+- Navigasi top-level dikunci ke origin core hasil probe
+  (`http(s)://127.0.0.1:<port core>`) saja; loopback skema salah
+  diblokir di tempat.
 - Link eksternal (termasuk OAuth Google) dibuka di browser default,
   yang memverifikasi sertifikat secara normal.
 - `window.open` ke origin lain juga dilempar ke browser default.
@@ -133,9 +156,14 @@ Jangan percaya klaim ringan sebelum angka ini ada. Di LOQ:
 Ukur juga setelah satu sesi agent nyata, bukan cuma idle — core bisa
 tumbuh saat indexing/tool berjalan.
 
-## Belum terverifikasi (v0.1)
+## Belum terverifikasi (v0.1.1)
 
-Semua ini baru terbukti setelah dites di LOQ dengan core asli:
+Sudah terbukti dari tes LOQ pertama: jendela terbuka, core spawn, port
+ter-parse, dan skema core di mesin itu plain HTTP (bukan HTTPS).
+Sisanya baru terbukti setelah tes ulang v0.1.1 di LOQ:
+
+- **UI kebuka setelah probe**: belum terverifikasi. Probe + build hijau
+  bukan bukti UI tampil; bridge storage bisa jadi penghalang berikutnya.
 
 - **Bridge storage UI**: shim menyediakan `window.__APP_CONFIG__`,
   `__AG_ENDPOINTS__`, `__AG_CSRF__`, tema, `nativeStorage` berbasis
@@ -165,8 +193,11 @@ Semua ini baru terbukti setelah dites di LOQ dengan core asli:
 ## Struktur
 
 ```
-src/main.rs   jendela tao + WebView2, navigasi terkunci loopback, IPC shim
-src/core.rs   locate/spawn core, parse port, cek versi, csrf token
+src/main.rs   jendela tao + WebView2, splash dulu, navigasi terkunci loopback
+src/core.rs   locate/spawn core, parse port, probe skema, cek versi, csrf
+src/splash.rs splash + halaman error inline gelap gaya Antigravity
+assets/       ikon orbit+A buatan sendiri (.ico exe + .rgba jendela)
+build.rs      pasang ikon exe Windows via winresource
 src/shim.rs   shim JS bridge (config, storage, updater no-op, mic)
 src/win.rs    job object, FileVersionInfo, ShellExecute, message box
 src/log.rs    log file host

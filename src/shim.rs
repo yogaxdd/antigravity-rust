@@ -12,7 +12,6 @@
 pub struct ShimConfig {
     pub csrf_token: String,
     pub ide_version: String,
-    pub engine_port: u16,
     pub home_dir: String,
     pub tmp_dir: String,
     pub app_data_dir: String,
@@ -39,7 +38,10 @@ fn json_string(raw: &str) -> String {
 }
 
 pub fn build_shim(config: &ShimConfig) -> String {
-    let base_url = format!("https://127.0.0.1:{}", config.engine_port);
+    // Port + skema TIDAK ditanam saat shim dibuat: splash tampil sebelum
+    // core spawn, jadi port belum diketahui. Shim membacanya dari
+    // location sendiri saat UI core dimuat — otomatis mengikuti hasil
+    // probe skema (http/https) yang dipakai host untuk navigasi.
     let app_config = format!(
         concat!(
             "{{",
@@ -48,8 +50,8 @@ pub fn build_shim(config: &ShimConfig) -> String {
             "\"appVersion\":{version},",
             "\"releaseChannel\":\"stable\",",
             "\"devMode\":false,",
-            "\"enginePort\":{port},",
-            "\"engineBaseUrl\":{base},",
+            "\"enginePort\":__agyPort,",
+            "\"engineBaseUrl\":__agyOrigin,",
             "\"filesDir\":{home},",
             "\"home\":{home},",
             "\"tmpDir\":{tmp},",
@@ -63,17 +65,11 @@ pub fn build_shim(config: &ShimConfig) -> String {
         ),
         csrf = json_string(&config.csrf_token),
         version = json_string(&config.ide_version),
-        port = config.engine_port,
-        base = json_string(&base_url),
         home = json_string(&config.home_dir),
         tmp = json_string(&config.tmp_dir),
         appdata = json_string(&config.app_data_dir),
     );
-    let endpoints = format!(
-        "{{\"core\":{base},\"core_http\":{base},\"enginePort\":{port}}}",
-        base = json_string(&base_url),
-        port = config.engine_port,
-    );
+    let endpoints = "{\"core\":__agyOrigin,\"core_http\":__agyOrigin,\"enginePort\":__agyPort}";
 
     format!(
         r#"(function () {{
@@ -86,6 +82,8 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }} catch (e) {{ /* host tidak mendengar; abaikan */ }}
   }}
   function hostLog(message) {{ ipc("log:" + String(message)); }}
+  var __agyOrigin = window.location.origin || "";
+  var __agyPort = parseInt(window.location.port, 10) || 0;
 
   window.__APP_CONFIG__ = {app_config};
   window.__AG_ENDPOINTS__ = {endpoints};
@@ -102,7 +100,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
   // Bridge host eksplisit. Semua fungsi di sini benar-benar bekerja,
   // kecuali yang ditandai no-op di komentarnya.
   window.__AGY_HOST__ = Object.freeze({{
-    version: "0.1.0",
+    version: "0.1.1",
     platform: "win32",
     openUrl: function (url) {{ ipc("openUrl:" + String(url || "")); }},
     log: hostLog,
@@ -207,13 +205,12 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }};
   }});
 
-  hostLog("shim AgyHost terpasang (port " + {port} + ")");
+  hostLog("shim AgyHost terpasang (origin " + __agyOrigin + ")");
 }})();
 "#,
         app_config = app_config,
         endpoints = endpoints,
         csrf = json_string(&config.csrf_token),
-        port = config.engine_port,
     )
 }
 
@@ -226,13 +223,13 @@ mod tests {
         let shim = build_shim(&ShimConfig {
             csrf_token: "token-123".into(),
             ide_version: "2.42.1".into(),
-            engine_port: 45157,
             home_dir: r"C:\Users\Yoga".into(),
             tmp_dir: r"C:\Users\Yoga\AppData\Local\Temp".into(),
             app_data_dir: r"C:\Users\Yoga\.gemini\antigravity".into(),
         });
         assert!(shim.contains("window.__APP_CONFIG__"));
-        assert!(shim.contains("\"enginePort\":45157"));
+        assert!(shim.contains("window.location.port"));
+        assert!(!shim.contains("https://127.0.0.1"));
         assert!(shim.contains(r"C:\\Users\\Yoga"));
         assert!(shim.contains("agy-host-rust-no-updater"));
     }

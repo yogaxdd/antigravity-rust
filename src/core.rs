@@ -1,10 +1,10 @@
 //! Locate + spawn core `language_server` Google dari instalasi resmi,
-//! lalu tunggu port HTTPS loopback-nya muncul.
+//! lalu tunggu port loopback-nya muncul dan probe skemanya (HTTP/HTTPS).
 //!
 //! Host ini TIDAK membundel binary/UI Google apa pun; core selalu diambil
 //! dari instalasi Antigravity resmi milik user sendiri.
 
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -24,9 +24,29 @@ pub struct CoreConfig {
     pub app_data_dir: String,
 }
 
+/// Skema yang benar-benar dilayani core di port loopback-nya.
+/// Jangan diasumsikan: tes LOQ pertama (22 Des 2026) menunjukkan core
+/// membalas plain HTTP padahal host membuka https, hasilnya
+/// ERR_SSL_PROTOCOL_ERROR di WebView2. Karena itu skema di-probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiScheme {
+    Http,
+    Https,
+}
+
+impl UiScheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UiScheme::Http => "http",
+            UiScheme::Https => "https",
+        }
+    }
+}
+
 pub struct RunningCore {
     pub child: Child,
     pub port: u16,
+    pub scheme: UiScheme,
     // Job guard harus hidup selama core hidup; drop = core dimatikan kernel.
     pub _job: Option<win::JobGuard>,
 }
@@ -238,6 +258,88 @@ fn scan_ls_log_tail(path: &Path, snapshot_len: u64) -> Option<u16> {
     tail.lines().rev().find_map(extract_loopback_port)
 }
 
+/// Klasifikasi respons probe HTTP polos ke port core.
+/// - Diawali `HTTP/` -> server plain HTTP.
+/// - Byte lain (mis. record TLS alert 0x15) -> server TLS/HTTPS; dia
+///   menolak request polos kita di level protokol.
+/// - Kosong -> belum bisa disimpulkan (koneksi ditutup/reset/timeout),
+///   pemanggil retry dulu sebelum menyerah ke default HTTPS.
+pub fn classify_probe_response(bytes: &[u8]) -> Option<UiScheme> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes.starts_with(b"HTTP/") {
+        Some(UiScheme::Http)
+    } else {
+        Some(UiScheme::Https)
+    }
+}
+
+fn probe_snippet(bytes: &[u8]) -> String {
+    if bytes.starts_with(b"HTTP/") {
+        let text = String::from_utf8_lossy(bytes);
+        let first_line = text.lines().next().unwrap_or("").trim();
+        first_line.chars().take(120).collect()
+    } else {
+        let hex: Vec<String> = bytes.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        format!("byte awal non-HTTP: {}", hex.join(" "))
+    }
+}
+
+/// Satu percobaan probe: GET / polos tanpa csrf (token tidak pernah
+/// masuk request probe/log). None = belum konklusif, retry.
+fn probe_once(port: u16) -> Option<(UiScheme, String)> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(700)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(700)));
+    let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 512];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() >= 1024 || buf.starts_with(b"HTTP/") {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    classify_probe_response(&buf).map(|scheme| (scheme, probe_snippet(&buf)))
+}
+
+/// Probe skema UI core dengan retry (core bisa saja belum siap menerima
+/// koneksi saat port pertama ter-parse). Bila semua percobaan tidak
+/// konklusif, default HTTPS seperti asumsi lama dan catat di log.
+pub fn probe_ui_scheme(port: u16) -> UiScheme {
+    const ATTEMPTS: u32 = 8;
+    for attempt in 1..=ATTEMPTS {
+        if let Some((scheme, snippet)) = probe_once(port) {
+            host_log!(
+                "probe skema port {port}: {} ({snippet}) [percobaan {attempt}]",
+                scheme.as_str()
+            );
+            return scheme;
+        }
+        host_log!("probe skema port {port}: belum konklusif [percobaan {attempt}/{ATTEMPTS}]");
+        if attempt < ATTEMPTS {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    host_log!(
+        "probe skema port {port}: tidak konklusif setelah {ATTEMPTS} percobaan; \
+         default https (perilaku lama)"
+    );
+    UiScheme::Https
+}
+
 /// Spawn core dengan flag yang sama seperti host Electron resmi, lalu
 /// tunggu port-nya. Error berupa pesan Bahasa Indonesia siap tampil.
 pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<RunningCore, String> {
@@ -320,13 +422,16 @@ pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<Running
         port_timeout,
     ) {
         Ok(port) => {
+            let scheme = probe_ui_scheme(port);
             host_log!(
-                "core siap di https://127.0.0.1:{port}/ (pid {})",
+                "core siap di {}://127.0.0.1:{port}/ (pid {})",
+                scheme.as_str(),
                 child.id()
             );
             Ok(RunningCore {
                 child,
                 port,
+                scheme,
                 _job: job,
             })
         }
@@ -426,6 +531,40 @@ mod tests {
         assert_eq!(parse_version("2.40.1"), Some((2, 40, 1)));
         assert_eq!(parse_version("bukan versi"), None);
         assert!(parse_version("2.39.0").unwrap() < MIN_SAFE_VERSION);
+    }
+
+    #[test]
+    fn classify_probe_responses() {
+        assert_eq!(
+            classify_probe_response(b"HTTP/1.1 401 Unauthorized\r\n"),
+            Some(UiScheme::Http)
+        );
+        assert_eq!(
+            classify_probe_response(b"HTTP/1.0 200 OK\r\n"),
+            Some(UiScheme::Http)
+        );
+        // TLS alert record: 0x15 0x03 0x03 ...
+        assert_eq!(
+            classify_probe_response(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]),
+            Some(UiScheme::Https)
+        );
+        assert_eq!(classify_probe_response(b""), None);
+    }
+
+    #[test]
+    fn probe_detects_plain_http_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        assert_eq!(probe_ui_scheme(port), UiScheme::Http);
     }
 
     #[test]
