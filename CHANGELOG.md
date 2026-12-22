@@ -7,8 +7,7 @@
   sesudah 1 restart tetap begitu, host berhenti di account manager
   dengan error jelas, tidak splash pindah berulang.
 - **Tambah akun Google ala 9router**: tombol di account manager
-  membuka OAuth Google di browser default dengan listener callback
-  lokal host sendiri, menukar code jadi refresh_token, mengambil
+  membuka OAuth Google di browser default dengan listener callback localhost:<port acak>/callback ala 9router, menukar code jadi refresh_token, mengambil
   email userinfo, menyimpan vault DPAPI. UI Antigravity tidak perlu
   dibuka. Parameter client_id/scopes/PKCE terbukti dari REA host
   resmi; client secret tidak di-hardcode — bila Google menolak

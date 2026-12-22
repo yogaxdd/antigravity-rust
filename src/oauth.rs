@@ -6,7 +6,7 @@
 //! Parameter terbukti dari REA host resmi
 //! (dist/remote/signInUrls.js): client_id personal Antigravity,
 //! scopes LS + aicode, prompt=consent, access_type=offline, PKCE
-//! S256, redirect loopback /auth/callback. Client SECRET tidak
+//! S256, redirect loopback /callback ala 9router. Client SECRET tidak
 //! terbukti publik dari core, jadi tidak di-hardcode: token exchange
 //! dicoba PKCE saja; bila Google menolak, user isi
 //! google_client_secret (dan opsional google_client_id) di
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_CLIENT_ID: &str =
     "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-pub const SCOPES: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs https://www.googleapis.com/auth/aicode openid";
-pub const CALLBACK_PATH: &str = "/auth/callback";
+pub const SCOPES: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs openid";
+pub const CALLBACK_PATH: &str = "/callback";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OAuthAccount {
@@ -351,7 +351,7 @@ mod tests {
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("access_type=offline"));
         assert!(url.contains("prompt=consent"));
-        assert!(url.contains("aicode"));
+        assert!(url.contains("openid"));
         assert!(!url.contains("client_secret"));
     }
 
