@@ -551,16 +551,25 @@ pub struct ProcInfo {
     pub pid: u32,
     pub parent_pid: u32,
     pub exe_name: String,
-    /// Working set byte (0 = tidak terbaca). Angka gaya Task
-    /// Manager; halaman shared terhitung di tiap proses.
-    pub working_set_bytes: u64,
+    /// Private working set byte (0 = tidak terbaca): halaman
+    /// resident yang tidak dishare proses lain. Inilah angka
+    /// kolom Memory Task Manager, adil dijumlah antar-proses.
+    pub private_ws_bytes: u64,
+    /// Private bytes (commit) byte; 0 = tidak terbaca.
+    pub private_bytes: u64,
 }
 
-/// Working set satu proses; 0 bila gagal dibuka/dibaca.
+/// Private working set + private bytes satu proses via
+/// QueryWorkingSetEx (halaman resident dengan ShareCount 0 /
+/// tidak shared) dan PROCESS_MEMORY_COUNTERS_EX. (0,0) bila gagal.
 #[cfg(windows)]
-fn working_set(pid: u32) -> u64 {
+fn private_memory(pid: u32) -> (u64, u64) {
+    use windows_sys::Win32::System::Memory::{
+        VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT,
+    };
     use windows_sys::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        GetProcessMemoryInfo, QueryWorkingSetEx, PROCESS_MEMORY_COUNTERS_EX,
+        PSAPI_WORKING_SET_EX_INFORMATION,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
@@ -568,17 +577,64 @@ fn working_set(pid: u32) -> u64 {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
         if process.is_null() {
-            return 0;
+            return (0, 0);
         }
-        let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
-        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        let ok = GetProcessMemoryInfo(process, &mut counters, counters.cb);
-        windows_sys::Win32::Foundation::CloseHandle(process);
-        if ok == 0 {
+        let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let ok = GetProcessMemoryInfo(process, &mut counters as *mut _ as *mut _, counters.cb);
+        let private_bytes = if ok == 0 {
             0
         } else {
-            counters.WorkingSetSize as u64
+            counters.PrivateUsage as u64
+        };
+        // Enumerasi region commit, query working set per halaman.
+        const PAGE: usize = 4096;
+        let mut private_ws: u64 = 0;
+        let mut addr: usize = 0;
+        loop {
+            let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            let got = VirtualQueryEx(
+                process,
+                addr as *const _,
+                &mut mbi,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            );
+            if got == 0 {
+                break;
+            }
+            let base = mbi.BaseAddress as usize;
+            let size = mbi.RegionSize;
+            if mbi.State == MEM_COMMIT && size > 0 {
+                let pages = size / PAGE;
+                let mut done = 0usize;
+                while done < pages {
+                    let batch = (pages - done).min(1024);
+                    let mut infos: Vec<PSAPI_WORKING_SET_EX_INFORMATION> =
+                        vec![std::mem::zeroed(); batch];
+                    for (i, info) in infos.iter_mut().enumerate() {
+                        info.VirtualAddress = (base + (done + i) * PAGE) as *mut _;
+                    }
+                    let bytes =
+                        (batch * std::mem::size_of::<PSAPI_WORKING_SET_EX_INFORMATION>()) as u32;
+                    if QueryWorkingSetEx(process, infos.as_mut_ptr() as *mut _, bytes) != 0 {
+                        for info in &infos {
+                            let flags = info.VirtualAttributes.Flags;
+                            // Bit0 Valid, bit15 Shared (ShareCount di bit 1..3).
+                            if flags & 1 != 0 && flags & (1 << 15) == 0 {
+                                private_ws += PAGE as u64;
+                            }
+                        }
+                    }
+                    done += batch;
+                }
+            }
+            match base.checked_add(size) {
+                Some(next) if next > addr => addr = next,
+                _ => break,
+            }
         }
+        windows_sys::Win32::Foundation::CloseHandle(process);
+        (private_ws, private_bytes)
     }
 }
 
@@ -608,7 +664,8 @@ pub fn list_processes() -> Vec<ProcInfo> {
                     pid: entry.th32ProcessID,
                     parent_pid: entry.th32ParentProcessID,
                     exe_name: String::from_utf16_lossy(&entry.szExeFile[..name_len]),
-                    working_set_bytes: working_set(entry.th32ProcessID),
+                    private_ws_bytes: 0,
+                    private_bytes: 0,
                 });
                 if Process32NextW(snapshot, &mut entry) == 0 {
                     break;
@@ -623,6 +680,37 @@ pub fn list_processes() -> Vec<ProcInfo> {
 #[cfg(not(windows))]
 pub fn list_processes() -> Vec<ProcInfo> {
     Vec::new()
+}
+
+/// Isi private memory hanya untuk pohon proses host (dialog RAM),
+/// bukan semua proses sistem — QueryWorkingSetEx per halaman mahal.
+#[cfg(windows)]
+pub fn fill_private_memory(processes: &mut [ProcInfo], own_pid: u32) {
+    let tree = descendant_set(processes, own_pid);
+    for p in processes.iter_mut().filter(|p| tree.contains(&p.pid)) {
+        let (ws, pb) = private_memory(p.pid);
+        p.private_ws_bytes = ws;
+        p.private_bytes = pb;
+    }
+}
+
+#[cfg(not(windows))]
+pub fn fill_private_memory(_processes: &mut [ProcInfo], _own_pid: u32) {}
+
+fn descendant_set(processes: &[ProcInfo], root: u32) -> std::collections::HashSet<u32> {
+    let mut tree: std::collections::HashSet<u32> = std::collections::HashSet::from([root]);
+    loop {
+        let before = tree.len();
+        for p in processes {
+            if tree.contains(&p.parent_pid) {
+                tree.insert(p.pid);
+            }
+        }
+        if tree.len() == before {
+            break;
+        }
+    }
+    tree
 }
 
 /// Proses Antigravity/core ASING: language_server/Antigravity yang
@@ -670,50 +758,38 @@ fn format_mb(bytes: u64) -> String {
 pub fn ram_summary(processes: &[ProcInfo], own_pid: u32, core_pid: Option<u32>) -> String {
     use std::collections::HashSet;
     // Keturunan host (termasuk host sendiri).
-    let mut tree: HashSet<u32> = HashSet::from([own_pid]);
-    loop {
-        let before = tree.len();
-        for p in processes {
-            if tree.contains(&p.parent_pid) {
-                tree.insert(p.pid);
-            }
-        }
-        if tree.len() == before {
-            break;
-        }
-    }
-    // Keturunan core (termasuk core sendiri).
-    let mut core_tree: HashSet<u32> = HashSet::new();
-    if let Some(core) = core_pid {
-        core_tree.insert(core);
-        loop {
-            let before = core_tree.len();
-            for p in processes {
-                if core_tree.contains(&p.parent_pid) {
-                    core_tree.insert(p.pid);
-                }
-            }
-            if core_tree.len() == before {
-                break;
-            }
-        }
-    }
+    let tree = descendant_set(processes, own_pid);
+    let core_tree = core_pid
+        .map(|core| descendant_set(processes, core))
+        .unwrap_or_default();
+    let _ = HashSet::<u32>::new();
     let (mut host, mut core, mut webview, mut other) = (0u64, 0u64, 0u64, 0u64);
     let (mut webview_n, mut core_n) = (0usize, 0usize);
     for p in processes.iter().filter(|p| tree.contains(&p.pid)) {
         if p.pid == own_pid {
-            host += p.working_set_bytes;
+            host += p.private_ws_bytes;
         } else if core_tree.contains(&p.pid) {
-            core += p.working_set_bytes;
+            core += p.private_ws_bytes;
             core_n += 1;
         } else if p.exe_name.to_lowercase() == "msedgewebview2.exe" {
-            webview += p.working_set_bytes;
+            webview += p.private_ws_bytes;
             webview_n += 1;
         } else {
-            other += p.working_set_bytes;
+            other += p.private_ws_bytes;
         }
     }
     let total = host + core + webview + other;
+    let private_total: u64 = processes
+        .iter()
+        .filter(|p| tree.contains(&p.pid))
+        .map(|p| p.private_bytes)
+        .sum();
+    let mut biggest: Vec<&ProcInfo> = processes
+        .iter()
+        .filter(|p| tree.contains(&p.pid) && p.private_ws_bytes > 0)
+        .collect();
+    biggest.sort_by_key(|p| std::cmp::Reverse(p.private_ws_bytes));
+    biggest.truncate(5);
     let mut out = format!(
         "Host Rust (AgyHost.exe): {}\n\
          Core language_server + sidecar ({core_n} proses): {}\n\
@@ -726,12 +802,28 @@ pub fn ram_summary(processes: &[ProcInfo], own_pid: u32, core_pid: Option<u32>) 
         out.push_str(&format!("\nProses anak lain: {}", format_mb(other)));
     }
     out.push_str(&format!(
-        "\nTotal AgyHost: {}\n\n\
-         Angka working set gaya Task Manager (halaman shared bisa \
-         terhitung dobel). Bandingkan dengan total grup Antigravity \
-         resmi di kondisi yang sama.",
-        format_mb(total)
+        "\nTotal private working set: {}\n\
+         Total private bytes (commit): {}",
+        format_mb(total),
+        format_mb(private_total)
     ));
+    if !biggest.is_empty() {
+        out.push_str("\n\nProses terbesar (private working set):");
+        for p in biggest {
+            out.push_str(&format!(
+                "\n- {} (pid {}): {}",
+                p.exe_name,
+                p.pid,
+                format_mb(p.private_ws_bytes)
+            ));
+        }
+    }
+    out.push_str(
+        "\n\nPrivate working set = kolom Memory Task Manager; halaman \
+         shared tidak dihitung dobel, jadi total ini adil dibanding \
+         total grup Antigravity resmi di kondisi yang sama. Working set \
+         mentah bisa jauh lebih besar dan menyesatkan.",
+    );
     out
 }
 
@@ -754,7 +846,8 @@ mod tests {
             pid,
             parent_pid,
             exe_name: exe_name.to_string(),
-            working_set_bytes: mb * 1_048_576,
+            private_ws_bytes: mb * 1_048_576,
+            private_bytes: mb * 1_048_576,
         }
     }
 
@@ -779,13 +872,19 @@ mod tests {
             summary.contains("WebView2 (2 proses): 315,0 MB"),
             "{summary}"
         );
-        assert!(summary.contains("Total AgyHost: 516,0 MB"), "{summary}");
+        assert!(
+            summary.contains("Total private working set: 516,0 MB"),
+            "{summary}"
+        );
         assert!(!summary.contains("746"), "{summary}");
         // Tanpa pid core diketahui: proses core jatuh ke anak lain,
         // total pohon host tetap sama.
         let summary = ram_summary(&processes, 100, None);
         assert!(summary.contains("Proses anak lain: 197,0 MB"), "{summary}");
-        assert!(summary.contains("Total AgyHost: 516,0 MB"), "{summary}");
+        assert!(
+            summary.contains("Total private working set: 516,0 MB"),
+            "{summary}"
+        );
     }
 
     #[test]

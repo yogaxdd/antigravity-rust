@@ -230,22 +230,25 @@ Belum terverifikasi end-to-end, anggap eksperimental:
   di-iframe (`X-Frame-Options`), jadi tidak ada jalur iframe
   aman untuk menampilkannya di dalam UI.
 - **Self-update** end-to-end di Windows asli.
-- **RAM total** (angka jujur dari screenshot Task Manager Yoga,
-  22 Des 2026): host Rust ~3,5 MB, core `language_server` ~192 MB,
-  WebView2 total 358,3 MB (renderer Antigravity 226,6 MB, GPU
-  process 87,8 MB, Manager 28,8 MB, utility kecil-kecil). Total
-  AgyHost ≈ **554 MB**, dibanding Antigravity resmi **746,1 MB**
-  (15 proses) di mesin yang sama. Jadi yang dipotong Electron-nya;
-  core Google dan renderer UI tetap makan RAM besar, bukan sulap.
-  Cek sendiri: menu tray **Lihat pemakaian RAM** menampilkan
-  ringkasan host + core + WebView2, atau Task Manager → Details →
-  jumlahkan `AgyHost.exe` + `language_server.exe` +
-  `msedgewebview2.exe` milik AgyHost. Sejak v0.3.2 argumen WebView2
-  hemat aman jadi default (fitur Edge tak terpakai mati, cache +
-  heap JS dibatasi, crash reporter mati); mode agresif
-  **Mode hemat RAM** di tray / flag `--low-ram` mematikan GPU
-  process WebView2 juga (render software, berlaku sesudah restart)
-  buat yang RAM-nya mepet.
+- **RAM total** (angka jujur screenshot Yoga, 22 Des 2026):
+  dialog lama kami yang menjumlah **working set mentah** pernah
+  menampilkan total **910,9 MB** (host 22,4 MB, core+sidecar
+  5 proses 363,2 MB, WebView2 8 proses 525,4 MB) — angka itu
+  menghitung halaman shared dobel-dobel dan **tidak adil**
+  dibanding total grup Antigravity resmi 746,1 MB. Sejak v0.3.7
+  menu tray **Lihat pemakaian RAM** menampilkan **private
+  working set** (kolom Memory Task Manager) + private bytes +
+  proses terbesar; itulah angka yang boleh dibandingkan. Screenshot
+  Task Manager lain di hari yang sama: WebView2 358,3 MB
+  (renderer 226,6 MB, GPU 87,8 MB), host ~3,5 MB, core ~192 MB.
+  Core Google dan renderer UI tetap makan RAM besar, bukan sulap;
+  klaim total final menunggu pengukuran private working set di
+  mesinmu. **Mode hemat RAM (eksperimental)** hanya mengecilkan
+  heap JS + cache dan **tidak mematikan GPU**: di LOQ Yoga
+  `--disable-gpu`/software rendering terbukti menaikkan RAM
+  sampai ~1 GB, jadi mode ini tidak menjanjikan turun — ukur
+  sendiri, matikan lagi dari tray/menu Rustivity bila tidak
+  membantu (berlaku sesudah restart).
 - **Sertifikat loopback**: bila core melayani HTTPS self-signed,
   WebView2 perlu `--ignore-certificate-errors` karena wry belum bisa
   allowlist sertifikat khusus `127.0.0.1`. Navigasi top-level

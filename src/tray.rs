@@ -127,7 +127,7 @@ pub fn integrated_titlebar() -> bool {
     INTEGRATED_TITLEBAR.load(Ordering::Relaxed)
 }
 
-/// Perbarui centang menu "Mode hemat RAM" (berlaku sesudah restart).
+/// Perbarui centang menu "Mode hemat RAM (eksperimental)" (berlaku sesudah restart).
 pub fn set_low_ram(enabled: bool) {
     LOW_RAM.store(enabled, Ordering::Relaxed);
 }
@@ -304,7 +304,12 @@ mod imp {
             "Title bar terpadu",
             integrated_titlebar(),
         );
-        append(menu, ID_TOGGLE_LOW_RAM, "Mode hemat RAM", low_ram());
+        append(
+            menu,
+            ID_TOGGLE_LOW_RAM,
+            "Mode hemat RAM (eksperimental)",
+            low_ram(),
+        );
         append(menu, ID_QUIT, "Keluar", false);
         let mut point = POINT { x: 0, y: 0 };
         GetCursorPos(&mut point);

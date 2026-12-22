@@ -1283,7 +1283,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
       "Devlog — Ctrl+Shift+L",
       function () {{ __agyDevlogInstall(); __agyDevlogToggle(); }}));
     section.appendChild(__agyFeatureItem(
-      "Mode hemat RAM (toggle, restart)",
+      "Mode hemat RAM eksperimental (toggle, restart)",
       function () {{ ipc("settings:toggleLowRam"); }}));
     section.appendChild(__agyFeatureItem(
       "Cek update Rustivity",
@@ -1528,7 +1528,7 @@ mod tests {
         assert!(shim.contains("Devlog — Ctrl+Shift+L"));
         // Menu fitur hanya item klik beraksi (v0.3.5): Mode hemat
         // RAM jadi toggle ipc, item info non-klik dibuang.
-        assert!(shim.contains("Mode hemat RAM (toggle, restart)"));
+        assert!(shim.contains("Mode hemat RAM eksperimental (toggle, restart)"));
         assert!(shim.contains(r#"ipc("settings:toggleLowRam")"#));
         assert!(shim.contains("Cek update Rustivity"));
         assert!(!shim.contains("Mode hemat RAM — menu tray"));

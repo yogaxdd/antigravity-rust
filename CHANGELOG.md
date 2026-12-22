@@ -1,5 +1,23 @@
 # Changelog AgyHost
 
+## v0.3.7 — 22 Des 2026
+
+- **Ikon A gradien api**: logo A kiriman pemilik repo di-recolor
+  krem → kuning → oranye → merah membara menyatu tema splash
+  merah api (sebelumnya A pelangi di atas background api, beda
+  warna). `assets/icon.png`, `icon.ico` semua ukuran,
+  `icon-64.rgba`, dan logo splash diregenerasi.
+- **Dialog RAM jujur**: menu tray Lihat pemakaian RAM sekarang
+  menampilkan **private working set** per grup (host, core+sidecar,
+  WebView2) + total private bytes + 5 proses terbesar, bukan
+  working set mentah yang menghitung halaman shared dobel
+  (dialog lama pernah menampilkan 910,9 MB yang menyesatkan).
+- **Mode hemat RAM tidak lagi mematikan GPU**: di LOQ Yoga
+  `--disable-gpu`/software rendering menaikkan RAM sampai ~1 GB.
+  Mode ini kini eksperimental, hanya heap JS 128 MB + cache
+  lebih kecil, labelnya tidak menjanjikan turun; setting lama
+  yang aktif bisa dimatikan dari tray/menu Rustivity (restart).
+
 ## v0.3.6 — 22 Des 2026
 
 - **Banner update bisa ditutup beneran**: tombol **Nanti** dan

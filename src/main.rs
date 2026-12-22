@@ -317,13 +317,12 @@ fn save_settings(data_dir: &std::path::Path, settings: HostSettings) {
 /// memindahkan compositing ke CPU dan bisa bikin scroll/animasi
 /// UI berat di laptop tanpa GPU diskrit aktif.
 ///
-/// Mode low_ram (agresif, opt-in --low-ram / toggle tray, restart):
-/// tambah --disable-gpu (GPU process hilang, render software),
-/// heap 128 MB, cache lebih kecil, video decode/encode akselerasi
-/// mati. --disable-software-rasterizer SENGAJA tidak dipakai:
-/// digabung --disable-gpu ia bisa menghilangkan jalur raster sama
-/// sekali (halaman kosong) di sebagian driver; software rasterizer
-/// justru yang menggantikan GPU di mode ini.
+/// Mode low_ram (eksperimental, opt-in --low-ram / toggle tray,
+/// restart): heap JS 128 MB + cache lebih kecil saja. GPU SENGAJA
+/// tetap hidup: di LOQ Yoga --disable-gpu/software rendering
+/// justru menaikkan RAM sampai ~1 GB (bukti tes 22 Des 2026),
+/// jadi mode ini tidak menjanjikan turun — ukur sendiri lewat
+/// tray Lihat pemakaian RAM (private working set).
 fn browser_args(low_ram: bool) -> String {
     let mut args = String::from(
         "--ignore-certificate-errors \
@@ -336,9 +335,7 @@ fn browser_args(low_ram: bool) -> String {
     );
     if low_ram {
         args.push_str(
-            " --disable-gpu --disable-accelerated-video-decode \
-             --disable-accelerated-video-encode \
-             --disk-cache-size=16777216 --media-cache-size=4194304 \
+            " --disk-cache-size=16777216 --media-cache-size=4194304 \
              --js-flags=--max-old-space-size=128",
         );
     } else {
@@ -653,9 +650,9 @@ impl HostState {
             if self.low_ram { "ON" } else { "OFF" }
         );
         win::message_box_info(
-            "AgyHost — mode hemat RAM",
+            "Rustivity — mode hemat RAM (eksperimental)",
             if self.low_ram {
-                "Mode hemat RAM diaktifkan: GPU WebView2 dimatikan, heap JS dan cache lebih kecil.\n\nRestart AgyHost untuk menerapkannya. Render jadi software; bila UI terasa berat, matikan lagi dari menu Rustivity atau tray."
+                "Mode hemat RAM (eksperimental) diaktifkan: heap JS dan cache lebih kecil, GPU tetap hidup (mematikan GPU terbukti menaikkan RAM di sebagian laptop).\n\nRestart AgyHost untuk menerapkannya, lalu ukur lewat tray Lihat pemakaian RAM. Bila tidak turun, matikan lagi dari menu Rustivity atau tray."
             } else {
                 "Mode hemat RAM dimatikan (kembali ke default aman, GPU hidup).\n\nRestart AgyHost untuk menerapkannya."
             },
@@ -1977,13 +1974,11 @@ fn main() {
                         .running
                         .as_ref()
                         .map(|core| core.lock().unwrap().child.id());
-                    let summary = win::ram_summary(
-                        &win::list_processes(),
-                        std::process::id(),
-                        core_pid,
-                    );
+                    let mut processes = win::list_processes();
+                    win::fill_private_memory(&mut processes, std::process::id());
+                    let summary = win::ram_summary(&processes, std::process::id(), core_pid);
                     host_log!("ringkasan RAM:\n{summary}");
-                    win::message_box_info("AgyHost — pemakaian RAM", &summary);
+                    win::message_box_info("Rustivity — pemakaian RAM", &summary);
                 }
                 tray::TrayAction::ToggleLowRam => {
                     state.toggle_low_ram();
@@ -2076,7 +2071,7 @@ mod tests {
     }
 
     #[test]
-    fn browser_args_default_keeps_gpu_low_ram_disables_it() {
+    fn browser_args_never_disables_gpu() {
         let default = browser_args(false);
         assert!(default.contains("--ignore-certificate-errors"));
         assert!(default.contains("--disable-crash-reporter"));
@@ -2086,7 +2081,10 @@ mod tests {
             "default GPU tetap hidup"
         );
         let low = browser_args(true);
-        assert!(low.contains("--disable-gpu"));
+        assert!(
+            !low.contains("--disable-gpu"),
+            "low_ram tidak boleh mematikan GPU: {low}"
+        );
         assert!(low.contains("--max-old-space-size=128"));
         assert!(
             !low.contains("--disable-software-rasterizer"),
