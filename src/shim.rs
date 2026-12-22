@@ -50,16 +50,17 @@ pub fn build_shim(config: &ShimConfig) -> String {
         concat!(
             "{{",
             "\"productName\":\"antigravity-app\",",
-            "\"csrfToken\":{csrf},",
+            "\"csrfToken\":__agyCsrf,",
             "\"appVersion\":{version},",
             "\"releaseChannel\":\"stable\",",
             "\"devMode\":false,",
             "\"enginePort\":__agyPort,",
             "\"engineBaseUrl\":__agyOrigin,",
-            "\"filesDir\":{home},",
-            "\"home\":{home},",
+            "\"filesDir\":__agyHome,",
+            "\"home\":__agyHome,",
             "\"tmpDir\":{tmp},",
-            "\"appDataDir\":{appdata},",
+            "\"appDataDir\":__agyAppDataDir,",
+            "\"runtimeDir\":__agyRuntimeDir,",
             "\"shizukuAvailable\":false,",
             "\"theme\":\"system\",",
             "\"locale\":\"en\",",
@@ -70,11 +71,8 @@ pub fn build_shim(config: &ShimConfig) -> String {
             env!("CARGO_PKG_VERSION"),
             "\"}}"
         ),
-        csrf = json_string(&config.csrf_token),
         version = json_string(&config.ide_version),
-        home = json_string(&config.home_dir),
         tmp = json_string(&config.tmp_dir),
-        appdata = json_string(&config.app_data_dir),
     );
     let endpoints = "{\"core\":__agyOrigin,\"core_http\":__agyOrigin,\"enginePort\":__agyPort}";
 
@@ -117,6 +115,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
   var __agyProfileName = __agyRuntime.profileName || "Akun utama";
   var __agyHome = __agyRuntime.home || {home};
   var __agyAppDataDir = __agyRuntime.appDataDir || {appdata};
+  var __agyRuntimeDir = __agyRuntime.runtimeDir || __agyHome;
 
   window.__APP_CONFIG__ = {app_config};
   window.__AG_ENDPOINTS__ = {endpoints};
@@ -287,5 +286,13 @@ mod tests {
         assert!(shim.contains("agy-host-rust-no-updater"));
         assert!(shim.contains("switchAccount:"));
         assert!(shim.contains("#agyhost="));
+        // app_config wajib memakai nilai runtime per-spawn, bukan statis:
+        // csrf lama di csrfToken membuat RPC UI ditolak (layar hitam).
+        assert!(shim.contains("\"csrfToken\":__agyCsrf"));
+        assert!(shim.contains("\"filesDir\":__agyHome"));
+        assert!(shim.contains("\"home\":__agyHome"));
+        assert!(shim.contains("\"appDataDir\":__agyAppDataDir"));
+        assert!(shim.contains("\"runtimeDir\":__agyRuntimeDir"));
+        assert!(!shim.contains("\"csrfToken\":\"token-123\""));
     }
 }

@@ -21,7 +21,7 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.2** (fix black screen "unauthorized": host memilih
+Status: **v0.2.3** (fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
 port HTTPS UI core, bukan port HTTP RPC; v0.2.1: self-update dari
 GitHub Releases + system tray + perintah `antigravity` dari cmd;
 v0.2: fast switch account + auto-provision core).
@@ -285,11 +285,11 @@ Jangan percaya klaim ringan sebelum angka ini ada. Di LOQ:
 Ukur juga setelah satu sesi agent nyata, bukan cuma idle — core bisa
 tumbuh saat indexing/tool berjalan.
 
-## Belum terverifikasi (v0.2.2)
+## Belum terverifikasi (v0.2.3)
 
 Sudah terbukti dari tes LOQ: jendela terbuka, core spawn, dan port
 HTTP RPC core membalas `unauthorized` di root (v0.2.1 black screen).
-Sisanya baru terbukti setelah tes v0.2.2 di LOQ:
+Sisanya baru terbukti setelah tes v0.2.3 di LOQ:
 
 - **Auto-provision core**: resolusi URL dari halaman download/feed,
   unduhan + progres, verifikasi Authenticode Google LLC, dan install

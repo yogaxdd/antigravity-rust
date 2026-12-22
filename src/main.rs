@@ -343,12 +343,13 @@ fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
                 // shim dari URL sebelum script UI jalan).
                 let runtime = format!(
                     "{{\"csrf\":\"{}\",\"profileSlug\":\"{}\",\"profileName\":\"{}\",\
-                     \"home\":\"{}\",\"appDataDir\":\"{}\"}}",
+                     \"home\":\"{}\",\"appDataDir\":\"{}\",\"runtimeDir\":\"{}\"}}",
                     json_escape(&csrf_token),
                     json_escape(&params.profile.slug),
                     json_escape(&params.profile.name),
                     json_escape(&home_dir),
                     json_escape(&format!("{home_dir}\\.gemini\\{}", params.app_data_dir)),
+                    json_escape(&home_dir),
                 );
                 let url = format!(
                     "{}://127.0.0.1:{}/?csrf_token={}#agyhost={}",
@@ -754,10 +755,26 @@ fn main() {
     // Cek update di background saat splash/pemilih tampil; tidak
     // memblokir start core. Gagal (offline/rate limit) cuma log.
     {
+        host_log!(
+            "cek update background dimulai (versi sekarang v{})",
+            update::current_version()
+        );
         let check_proxy = proxy.clone();
         std::thread::spawn(move || {
             let result = update::check_for_update();
             let _ = check_proxy.send_event(UserEvent::UpdateCheckDone(result, false));
+        });
+        // Banner ditampilkan ulang berkala selama pending & belum
+        // dismiss, supaya tidak hilang karena navigasi splash -> UI.
+        let banner_proxy = proxy.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(10));
+            if banner_proxy
+                .send_event(UserEvent::UpdateProgress(String::new()))
+                .is_err()
+            {
+                break;
+            }
         });
     }
 
@@ -1084,19 +1101,26 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::UpdateCheckDone(result, manual)) => {
+                let sumber = if manual { "tray" } else { "background" };
                 match result {
                     Ok(Some(info)) => {
                         host_log!(
-                            "update tersedia: v{} (sekarang v{})",
+                            "cek update ({sumber}): update tersedia v{} (sekarang v{})",
                             info.version,
                             update::current_version()
                         );
                         state.pending_update = Some(info);
                         state.update_dismissed = false;
+                        if manual {
+                            show_window!();
+                        }
                         apply_update_banner!();
                     }
                     Ok(None) => {
-                        host_log!("cek update: sudah versi terbaru");
+                        host_log!(
+                            "cek update ({sumber}): tidak ada versi baru (sekarang v{})",
+                            update::current_version()
+                        );
                         if manual {
                             win::message_box_info(
                                 "AgyHost — cek update",
@@ -1109,7 +1133,7 @@ fn main() {
                     }
                     Err(message) => {
                         // Background: diam saja di log. Manual: laporkan.
-                        host_log!("cek update gagal: {message}");
+                        host_log!("cek update ({sumber}) gagal: {message}");
                         if manual {
                             win::message_box("AgyHost — cek update gagal", &message);
                         }

@@ -1,5 +1,23 @@
 # Changelog AgyHost
 
+## v0.2.3 — 22 Des 2026
+
+- **Fix UI hitam polos sesudah v0.2.2** (tes LOQ: "unauthorized"
+  hilang, port HTTPS benar, tapi UI tidak render): shim mengisi
+  `window.__APP_CONFIG__.csrfToken` dengan csrf awal statis dari
+  saat host start, padahal tiap spawn core membuat csrf baru.
+  RPC UI memakai token lama dan ditolak core. Sekarang
+  `csrfToken`, `filesDir`/`home`, `appDataDir`, dan `runtimeDir`
+  di app_config semuanya memakai nilai runtime per-spawn dari
+  fragment `#agyhost=` (csrf + home profil aktif).
+- **Diagnosis self-update diperkuat** (banner v0.2.2 tidak muncul
+  di v0.2.1): log host mencatat awal + hasil cek update
+  background dan tray (versi baru / tidak ada / error persisnya),
+  banner ditampilkan ulang tiap 10 detik selama pending dan
+  belum di-dismiss supaya tidak hilang karena navigasi
+  splash -> UI, dan tray **Cek update** yang menemukan versi
+  baru langsung menampilkan banner + fokus jendela.
+
 ## v0.2.2 — 22 Des 2026
 
 - **Fix black screen "unauthorized"** (tes LOQ v0.2.1): core membuka
