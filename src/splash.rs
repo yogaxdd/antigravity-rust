@@ -334,7 +334,7 @@ terenkripsi DPAPI), lalu core di-restart.</div>
 <button onclick="window.__agyHostPage.addProfile()">Tambah akun</button>
 </div>
 <div class="hint">Punya file JSON akun Antigravity Tools
-(email + refresh_token)? Import dari file:
+(email + refresh_token, atau lama email + dpapi_b64 khusus user Windows yang sama)? Import dari file:
 <input type="file" accept=".json,application/json"
        onchange="window.__agyHostPage.importProfiles(this)"></div>
 <div class="add-title">Callback login localhost</div>

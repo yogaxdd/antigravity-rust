@@ -2045,7 +2045,6 @@ fn main() {
                     return;
                 }
                 let mut accounts = Vec::new();
-                let mut encrypted_entries = Vec::new();
                 let mut missing_refresh = Vec::new();
                 for prof in &profiles {
                     let Some(vault_file) = vault::vault_path(&state.data_dir, &prof.slug)
@@ -2059,15 +2058,24 @@ fn main() {
                             } else {
                                 account.email.clone()
                             };
-                            if account.refresh_token.is_empty() {
+                            // Export selalu plaintext Tools: bila
+                            // refresh_token belum terparse, ekstrak
+                            // dari byte token core di vault lokal.
+                            let refresh = if !account.refresh_token.is_empty() {
+                                account.refresh_token.clone()
+                            } else {
+                                account
+                                    .core_token_bytes()
+                                    .ok()
+                                    .and_then(|b| vault::extract_refresh_token(&b))
+                                    .unwrap_or_default()
+                            };
+                            if refresh.is_empty() {
                                 missing_refresh.push(prof.name.clone());
-                                if let Ok(blob) = std::fs::read(&vault_file) {
-                                    encrypted_entries.push((prof.slug.clone(), email, blob));
-                                }
                             } else {
                                 accounts.push(vault::AccountVault {
                                     email,
-                                    refresh_token: account.refresh_token,
+                                    refresh_token: refresh,
                                     core_token_b64: String::new(),
                                 });
                             }
@@ -2075,7 +2083,7 @@ fn main() {
                         Err(_) => missing_refresh.push(prof.name.clone()),
                     }
                 }
-                if accounts.is_empty() && encrypted_entries.is_empty() {
+                if accounts.is_empty() {
                     win::message_box(
                         "Rustivity — export token",
                         "Tidak ada vault token untuk akun ini. Login dulu akunnya, lalu export lagi.",
@@ -2120,47 +2128,12 @@ fn main() {
                 }
                 if !missing_refresh.is_empty() {
                     let names = missing_refresh.join(", ");
-                    if encrypted_entries.is_empty() {
-                        win::message_box(
-                            "Rustivity — export token",
-                            &format!(
-                                "Akun {names} tidak punya refresh_token yang terparse di vault, jadi tidak bisa export format Antigravity Tools secara jujur."
-                            ),
-                        );
-                    } else if win::confirm_box(
-                        "Rustivity — export vault terenkripsi",
+                    win::message_box(
+                        "Rustivity — export token",
                         &format!(
-                            "Akun {names} hanya punya byte token core di vault, refresh_token-nya tidak terparse, jadi tidak bisa export JSON Antigravity Tools.\n\nExport vault terenkripsi DPAPI terpisah? File itu hanya bisa dibuka user Windows yang sama di PC ini, tetap jangan share.\n\nExport vault terenkripsi?"
+                            "Akun {names} gagal export: refresh_token tidak ditemukan di vault maupun file token core lokal, jadi tidak ada yang bisa ditulis sebagai JSON plaintext {{email, refresh_token}}. Login ulang akun itu di Rustivity, lalu export lagi. Export tidak menghasilkan file terenkripsi/dpapi_b64."
                         ),
-                    ) {
-                        if let Some(path) =
-                            win::save_file_dialog("rustivity-vault-encrypted.json", "Vault DPAPI")
-                        {
-                            match std::fs::write(
-                                &path,
-                                vault::export_encrypted_vault_json(&encrypted_entries),
-                            ) {
-                                Ok(()) => {
-                                    host_log!(
-                                        "export vault DPAPI selesai: {} akun",
-                                        encrypted_entries.len()
-                                    );
-                                    win::message_box_info(
-                                        "Rustivity — export vault",
-                                        &format!(
-                                            "Export vault terenkripsi {} akun selesai ke:\n{}",
-                                            encrypted_entries.len(),
-                                            path.display()
-                                        ),
-                                    );
-                                }
-                                Err(e) => win::message_box(
-                                    "Rustivity — export vault gagal",
-                                    &format!("Gagal menulis file export: {e}"),
-                                ),
-                            }
-                        }
-                    }
+                    );
                 }
             }
             Event::UserEvent(UserEvent::DeleteProfile(slug)) => {
@@ -2213,11 +2186,32 @@ fn main() {
             Event::UserEvent(UserEvent::ImportProfiles(raw)) => {
                 // Import JSON Antigravity Tools dari file: array
                 // {email, refresh_token}. Nilai token tidak dicatat.
-                let accounts = vault::parse_import_json(&raw);
+                let mut accounts = vault::parse_import_json(&raw);
+                // Import lama {email, dpapi_b64} tetap didukung:
+                // blob hanya bisa dibuka user Windows yang sama.
+                for (email, blob) in vault::parse_import_dpapi_json(&raw) {
+                    if let Ok(plain) = vault::dpapi_decrypt(&blob) {
+                        let mut account = vault::AccountVault::from_plain(&plain);
+                        if account.email.is_empty() {
+                            account.email = email;
+                        }
+                        if account.refresh_token.is_empty() {
+                            if let Ok(bytes) = account.core_token_bytes() {
+                                account.refresh_token =
+                                    vault::extract_refresh_token(&bytes).unwrap_or_default();
+                            }
+                        }
+                        if !account.refresh_token.is_empty()
+                            || !account.core_token_b64.is_empty()
+                        {
+                            accounts.push(account);
+                        }
+                    }
+                }
                 if accounts.is_empty() {
                     let _ = webview.load_html(&splash::picker_html(
                         &account_cards(&state),
-                        Some("File import tidak berisi akun valid (butuh email + refresh_token)."),
+                        Some("File import tidak berisi akun valid (butuh email + refresh_token, atau format lama email + dpapi_b64 dari user Windows yang sama)."),
                     ));
                     return;
                 }

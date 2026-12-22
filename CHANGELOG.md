@@ -11,6 +11,11 @@
   = signed-in dan menang; state login-screen lama dibersihkan
   (auth:clear). Dialog hanya bila Welcome + Continue with
   Google benar-benar tampil saat itu.
+- **Export token selalu plaintext** {email, refresh_token}
+  kompatibel Antigravity Tools dengan peringatan keras; tidak
+  ada export terenkripsi/dpapi_b64. Refresh_token diekstrak
+  dari file token core lokal bila belum terparse. Import lama
+  {email, dpapi_b64} tetap didukung (hanya user Windows sama).
 - **Kolom callback localhost**: di account manager ada input
   "Tempel URL callback localhost" + tombol Kirim callback.
   Host validasi ketat http://localhost:<port>/auth/callback?...

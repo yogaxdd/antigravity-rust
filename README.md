@@ -135,11 +135,13 @@ Sejak v0.4.1 switch account adalah **token-swap satu folder**
   account manager, format JSON array `{email, refresh_token}`
   kompatibel Antigravity Tools lewat dialog simpan Windows,
   dengan konfirmasi dan peringatan keras: file plaintext berisi
-  kredensial, jangan share/upload/kirim ke chat. Bila vault
-  hanya byte token core tanpa refresh_token terparse, host
-  menjelaskan jujur dan menawarkan export vault terenkripsi
-  DPAPI terpisah (hanya user Windows yang sama). Nilai token
-  tidak pernah masuk log.
+  kredensial, jangan share/upload/kirim ke chat. Export selalu
+  plaintext format Tools, tidak pernah terenkripsi/dpapi_b64.
+  Bila refresh_token belum terparse, host mengekstraknya dari
+  file token core lokal; bila tetap tidak ditemukan, export
+  gagal dengan penjelasan jelas. Import format lama
+  {email, dpapi_b64} tetap didukung, tapi blob itu hanya bisa
+  dibuka user Windows yang sama. Nilai token tidak masuk log.
 - **Migrasi profil lama**: token dari home terisolasi profil
   tambahan versi lama diimpor ke vault bila ada; folder profil
   lama tidak dihapus otomatis.

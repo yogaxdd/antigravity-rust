@@ -205,7 +205,7 @@ pub fn snapshot_token_file(
     let text = String::from_utf8_lossy(&bytes);
     let account = AccountVault {
         email: extract_json_string(&text, "email").unwrap_or_default(),
-        refresh_token: extract_json_string(&text, "refresh_token").unwrap_or_default(),
+        refresh_token: extract_refresh_token(&bytes).unwrap_or_default(),
         core_token_b64: b64_encode(&bytes),
     };
     save_account_vault(vault_file, &account, encrypt)?;
@@ -625,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn export_tools_and_encrypted_vault_dummy() {
+    fn export_tools_plaintext_and_extract_refresh_dummy() {
         let accounts = vec![
             AccountVault {
                 email: "satu@example.com".into(),
@@ -641,10 +641,20 @@ mod tests {
         let json = export_tools_json(&accounts);
         assert!(json.contains("satu@example.com"));
         assert!(!json.contains("dua@example.com"));
-        let enc =
-            export_encrypted_vault_json(&[("dua".into(), "dua@example.com".into(), vec![1, 2, 3])]);
-        assert!(enc.contains("rustivity_encrypted_vault"));
-        assert!(enc.contains("dpapi_b64"));
+        assert!(!json.contains("dpapi_b64"));
+        assert_eq!(
+            extract_refresh_token(br#"{"token":{"refreshToken":"1//dummy-nested-123456"}}"#)
+                .as_deref(),
+            Some("1//dummy-nested-123456")
+        );
+        assert_eq!(
+            extract_refresh_token(b"prefix 1//dummy-pattern-1234567890 suffix").as_deref(),
+            Some("1//dummy-pattern-1234567890")
+        );
+        let legacy =
+            parse_import_dpapi_json(r#"[{"email":"lama@example.com","dpapi_b64":"AQID"}]"#);
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].1, vec![1, 2, 3]);
     }
 
     #[test]
@@ -881,6 +891,58 @@ pub fn parse_import_json(raw: &str) -> Vec<AccountVault> {
     accounts
 }
 
+/// Ekstrak refresh_token dari byte file token core lokal:
+/// kunci JSON refresh_token/refreshToken (termasuk bersarang),
+/// atau pola token Google 1//... di teks. Nilai tidak di-log.
+pub fn extract_refresh_token(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    for key in ["refresh_token", "refreshToken"] {
+        if let Some(v) = extract_json_string(&text, key) {
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    // Pola refresh token Google: 1// diikuti karakter token.
+    let mut from = 0;
+    while let Some(rel) = text[from..].find("1//") {
+        let at = from + rel;
+        let tail: String = text[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || "-_/.".contains(*c))
+            .collect();
+        if tail.len() >= 20 {
+            return Some(tail.trim_end_matches('.').to_string());
+        }
+        from = at + 3;
+    }
+    None
+}
+
+/// Import lama format {email, dpapi_b64}: kembalikan (email, blob
+/// DPAPI terdekode). Hanya import yang didukung; export tidak
+/// pernah menghasilkan dpapi_b64 lagi.
+pub fn parse_import_dpapi_json(raw: &str) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = raw[from..].find("\"dpapi_b64\"") {
+        let at = from + rel;
+        let before = &raw[..at];
+        let email = before
+            .rfind("\"email\"")
+            .and_then(|pos| extract_json_string(&before[pos..], "email"))
+            .unwrap_or_default();
+        let Some(b64) = extract_json_string(&raw[at..], "dpapi_b64") else {
+            break;
+        };
+        from = at + 11;
+        if let Some(blob) = b64_decode(&b64).filter(|b| !b.is_empty()) {
+            out.push((email, blob));
+        }
+    }
+    out
+}
+
 /// Export format Antigravity Tools: array {email, refresh_token}.
 /// Hanya akun yang refresh_token-nya terparse; sisanya dilaporkan
 /// pemanggil sebagai tidak bisa export plaintext.
@@ -897,25 +959,4 @@ pub fn export_tools_json(accounts: &[AccountVault]) -> String {
         })
         .collect();
     format!("[{}]", rows.join(","))
-}
-
-/// Export vault terenkripsi DPAPI apa adanya (base64 blob DPAPI),
-/// buat akun yang hanya punya byte token core tanpa refresh_token.
-/// Hanya bisa dibuka user Windows yang sama.
-pub fn export_encrypted_vault_json(entries: &[(String, String, Vec<u8>)]) -> String {
-    let rows: Vec<String> = entries
-        .iter()
-        .map(|(slug, email, blob)| {
-            format!(
-                "{{\"slug\":\"{}\",\"email\":\"{}\",\"dpapi_b64\":\"{}\"}}",
-                json_escape(slug),
-                json_escape(email),
-                b64_encode(blob)
-            )
-        })
-        .collect();
-    format!(
-        "{{\"rustivity_encrypted_vault\":1,\"accounts\":[{}]}}",
-        rows.join(",")
-    )
 }
