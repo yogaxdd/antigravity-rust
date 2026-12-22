@@ -164,7 +164,13 @@ Cara pindah akun, pilih yang paling cepat:
 
 Kalau Chrome menampilkan `ERR_CONNECTION_REFUSED` di halaman
 callback tapi AgyHost sudah sampai onboarding, klik **Continue** di
-AgyHost — loginnya sudah diterima core. Jangan pindah akun di
+AgyHost — loginnya sudah diterima core. Bila masih di layar login,
+salin URL `http://localhost:<port>/auth/callback?...` dari address
+bar Chrome, buka account manager (Ctrl+Shift+A), tempel di kolom
+**Tempel URL callback localhost**, lalu **Kirim callback** — host
+memvalidasi ketat host localhost/127.0.0.1 + path /auth/callback,
+meneruskan GET ke listener core lokal, dan tidak menyimpan atau
+mencatat URL/query-nya ke log. Jangan pindah akun di
 tengah login; AgyHost akan minta konfirmasi dulu sebelum mematikan
 core profil yang belum selesai login.
 

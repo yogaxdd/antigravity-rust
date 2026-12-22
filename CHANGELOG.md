@@ -1,5 +1,23 @@
 # Changelog AgyHost
 
+## v0.4.4 — 22 Des 2026
+
+- **Account manager responsif + kartu kompak**: kartu akun
+  max-width 560px, layout flex wrap, badge sebaris tidak
+  bertumpuk, tombol Export/Hapus/Switch di baris aksi sendiri,
+  logo tidak kepotong atas, nyaman di jendela kecil maupun besar.
+- **Dialog login belum selesai tidak nyangkut**: app shell UI
+  (Projects/New Conversation/input Ask anything/model picker)
+  = signed-in dan menang; state login-screen lama dibersihkan
+  (auth:clear). Dialog hanya bila Welcome + Continue with
+  Google benar-benar tampil saat itu.
+- **Kolom callback localhost**: di account manager ada input
+  "Tempel URL callback localhost" + tombol Kirim callback.
+  Host validasi ketat http://localhost:<port>/auth/callback?...
+  atau 127.0.0.1, meneruskan GET ke listener core lokal,
+  query/state/code diredaksi dari log, URL tidak disimpan,
+  hasil sukses/gagal jelas.
+
 ## v0.4.3 — 22 Des 2026
 
 - **Tambah akun tidak lagi bocor login akun lama**: akun baru /

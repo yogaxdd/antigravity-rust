@@ -21,11 +21,10 @@ const STYLE: &str = r#"
       linear-gradient(160deg, #2b0306 0%, #6d0810 42%, #a4161a 72%, #d62828 100%);
     color: #fff5f0;
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-    display: flex; align-items: center; justify-content: center;
-    user-select: none; overflow: auto;
+    display: flex; user-select: none; overflow: auto;
   }
-  .wrap { text-align: center; padding: 24px; max-width: 640px; width: 100%; }
-  .logo { width: 96px; height: 96px; object-fit: contain; filter: drop-shadow(0 10px 22px rgba(0,0,0,.45)); margin: 0 auto 20px; animation: float 3.2s ease-in-out infinite; }
+  .wrap { text-align: center; padding: 28px 20px 32px; max-width: 600px; width: 100%; margin: auto; }
+  .logo { width: 72px; height: 72px; object-fit: contain; filter: drop-shadow(0 10px 22px rgba(0,0,0,.45)); margin: 0 auto 14px; animation: float 3.2s ease-in-out infinite; }
   @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
   h1 { font-size: 30px; font-weight: 500; letter-spacing: .2px; }
   .status { margin-top: 26px; color: #ffd9c9; font-size: 14px; min-height: 20px; }
@@ -54,13 +53,14 @@ const STYLE: &str = r#"
   button.secondary { background: rgba(43,3,6,.6); color: #fff5f0; border: 1px solid rgba(255,140,90,.45); }
   button.secondary:hover { background: rgba(109,8,16,.75); }
   .btn-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-  .profiles { margin: 26px auto 0; max-width: 420px; text-align: left; }
+  .profiles { margin: 22px auto 0; max-width: 560px; width: 100%; text-align: left; }
   .profile {
-    display: flex; align-items: center; gap: 12px; width: 100%;
+    display: flex; align-items: center; gap: 10px; width: 100%; flex-wrap: wrap;
     background: rgba(43,3,6,.72); border: 1px solid rgba(255,140,90,.35); border-radius: 14px;
-    padding: 13px 16px; margin-top: 10px; cursor: pointer; color: #fff5f0;
+    padding: 11px 14px; margin-top: 10px; cursor: pointer; color: #fff5f0;
     font-size: 15px; font-weight: 500; text-align: left;
   }
+  .profile .actions { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
   .profile:hover { background: rgba(109,8,16,.8); border-color: #ffb703; }
   .avatar {
     width: 36px; height: 36px; border-radius: 50%; flex: none;
@@ -68,7 +68,7 @@ const STYLE: &str = r#"
     background: linear-gradient(135deg, #f77f00, #d62828);
     color: #fff5f0; font-weight: 700; font-size: 16px;
   }
-  .profile .meta { flex: 1; min-width: 0; }
+  .profile .meta { flex: 1 1 220px; min-width: 0; }
   .profile .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .profile .sub { color: #ffd9c9; font-size: 12px; margin-top: 2px; }
   .profile .del {
@@ -76,17 +76,17 @@ const STYLE: &str = r#"
     margin: 0; padding: 6px 8px; border-radius: 8px; font-weight: 500;
   }
   .profile .del:hover { color: #ffb703; background: rgba(43,3,6,.8); }
-  .add-row { display: flex; gap: 10px; max-width: 420px; margin: 16px auto 0; }
+  .add-row { display: flex; gap: 10px; max-width: 560px; width: 100%; margin: 14px auto 0; flex-wrap: wrap; }
   .add-row input {
-    flex: 1; background: rgba(43,3,6,.72); border: 1px solid rgba(255,140,90,.35); border-radius: 999px;
+    flex: 1 1 240px; min-width: 0; background: rgba(43,3,6,.72); border: 1px solid rgba(255,140,90,.35); border-radius: 999px;
     color: #fff5f0; padding: 10px 18px; font-size: 14px; outline: none;
   }
   .add-row input:focus { border-color: #ffb703; }
   .add-row button { margin-top: 0; }
   .hint { margin-top: 16px; color: #ffd9c9; font-size: 12.5px; line-height: 1.5; }
-  .badges { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+  .badges { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; align-items: center; }
   .badge {
-    font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 9px;
+    font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; white-space: nowrap;
     background: rgba(255,183,3,.16); color: #ffb703; border: 1px solid rgba(255,183,3,.45);
   }
   .badge.login-ok { background: rgba(80,200,120,.14); color: #7ee2a0; border-color: rgba(80,200,120,.45); }
@@ -94,15 +94,22 @@ const STYLE: &str = r#"
   .profile .enter {
     margin: 0; padding: 8px 18px; font-size: 13px; flex: none;
   }
-  .add-title { margin: 26px auto 0; max-width: 420px; text-align: left; font-size: 14px; font-weight: 600; color: #fff5f0; }
+  .add-title { margin: 24px auto 0; max-width: 560px; width: 100%; text-align: left; font-size: 14px; font-weight: 600; color: #fff5f0; }
   .progress {
-    margin: 22px auto 0; max-width: 420px; height: 8px; border-radius: 999px;
+    margin: 22px auto 0; max-width: 560px; height: 8px; border-radius: 999px;
     background: rgba(43,3,6,.7); overflow: hidden; display: none;
   }
   .progress > div {
     height: 100%; width: 0%; border-radius: 999px;
     background: linear-gradient(90deg, #d62828, #f77f00, #ffb703);
     transition: width .3s ease;
+  }
+  @media (max-width: 560px) {
+    .wrap { padding: 20px 14px 26px; }
+    .logo { width: 60px; height: 60px; }
+    h1 { font-size: 26px; }
+    .profile .actions { margin-left: 46px; justify-content: flex-start; }
+    .add-row button { flex: 1 1 auto; }
   }
 "#;
 
@@ -158,6 +165,13 @@ window.__agyHostPage = (function () {
         agyIpc('profile:import:' + encodeURIComponent(String(reader.result || '')));
       };
       reader.readAsText(f);
+    },
+    sendCallback: function () {
+      var el = document.getElementById('agy-callback-url');
+      var url = (el.value || '').trim();
+      if (!url) { el.focus(); return; }
+      el.value = '';
+      agyIpc('auth:callback:' + encodeURIComponent(url));
     },
     delProfile: function (slug, name) {
       if (confirm('Hapus profil "' + name + '"?\n\nVault token akun ini akan dihapus permanen. Project/conversation bersama dan akun lain tidak terpengaruh.')) {
@@ -293,7 +307,7 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
 <div class="meta"><div class="name">{name}</div>
 <div class="sub">{sub}</div>
 <div class="badges">{badges}</div></div>
-{export_btn}{delete_btn}<button class="enter">{enter_label}</button></div>"#,
+<div class="actions">{export_btn}{delete_btn}<button class="enter">{enter_label}</button></div></div>"#,
             slug = html_escape(&p.slug),
             initial = html_escape(&initial),
             name = html_escape(&p.name),
@@ -323,6 +337,17 @@ terenkripsi DPAPI), lalu core di-restart.</div>
 (email + refresh_token)? Import dari file:
 <input type="file" accept=".json,application/json"
        onchange="window.__agyHostPage.importProfiles(this)"></div>
+<div class="add-title">Callback login localhost</div>
+<div class="add-row">
+<input id="agy-callback-url" type="text" autocomplete="off" spellcheck="false"
+       placeholder="Tempel URL callback localhost"
+       onkeydown="if(event.key==='Enter')window.__agyHostPage.sendCallback()">
+<button onclick="window.__agyHostPage.sendCallback()">Kirim callback</button>
+</div>
+<div class="hint">Kalau Chrome gagal membuka halaman sesudah login,
+salin URL <b>http://localhost:&lt;port&gt;/auth/callback?...</b> dari
+address bar Chrome, tempel di sini, lalu Kirim callback. URL tidak
+disimpan dan tidak dicatat ke log.</div>
 <div class="hint">Akun baru langsung masuk layar login core: login
 Google di Chrome yang terbuka, lalu kembali ke AgyHost dan klik
 Continue. Jangan tutup AgyHost selama login berlangsung.
@@ -457,6 +482,14 @@ mod tests {
         assert!(html.contains("Email sama dengan akun lain"));
         assert!(html.contains("Export token"));
         assert!(html.contains("Export semua token"));
+        assert!(html.contains("max-width: 560px"));
+        assert!(html.contains("flex-wrap: wrap"));
+        assert!(html.contains("white-space: nowrap"));
+        assert!(html.contains("@media (max-width: 560px)"));
+        assert!(html.contains("Tempel URL callback localhost"));
+        assert!(html.contains("Kirim callback"));
+        assert!(html.contains("auth:callback:"));
+        assert!(html.contains("margin: auto"));
         assert!(html.contains(">Masuk</button>"));
         assert!(html.contains(">Switch</button>"));
         assert!(html.contains("klik\nContinue") || html.contains("Continue"));

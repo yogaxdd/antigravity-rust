@@ -99,6 +99,12 @@ enum UserEvent {
     AuthSignedIn(String),
     /// Layar login UI core tampil (OAuth mungkin berjalan).
     AuthLoginScreen,
+    /// UI bukan layar login dan bukan signed-in: bersihkan state
+    /// login-screen lama supaya dialog tidak nyangkut.
+    AuthClear,
+    /// URL callback localhost ditempel user di account manager;
+    /// diteruskan ke listener core lokal, tidak disimpan/di-log.
+    AuthCallback(String),
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -1054,6 +1060,73 @@ impl HostState {
     }
 }
 
+/// Validasi URL callback login yang ditempel user: hanya
+/// http://localhost:<port>/auth/callback?<query> atau 127.0.0.1.
+/// Mengembalikan (port, path+query). Query tidak pernah di-log.
+fn parse_auth_callback(raw: &str) -> Result<(u16, String), String> {
+    let url = raw.trim();
+    if url.len() > 4096 {
+        return Err("URL kepanjangan".into());
+    }
+    if url.contains('#') || url.contains(char::is_whitespace) {
+        return Err("URL mengandung fragment/spasi".into());
+    }
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or("harus diawali http://localhost: atau http://127.0.0.1:")?;
+    let (authority, path_query) = rest
+        .split_once('/')
+        .ok_or("path /auth/callback tidak ada")?;
+    if authority.contains('@') {
+        return Err("userinfo tidak diizinkan".into());
+    }
+    let (host, port_raw) = authority
+        .rsplit_once(':')
+        .ok_or("port localhost tidak ada")?;
+    if host != "localhost" && host != "127.0.0.1" {
+        return Err("host harus localhost atau 127.0.0.1".into());
+    }
+    let port: u16 = port_raw.parse().map_err(|_| "port tidak valid")?;
+    if port == 0 {
+        return Err("port tidak valid".into());
+    }
+    let pq = format!("/{path_query}");
+    let (path, query) = pq
+        .split_once('?')
+        .ok_or("query callback (state/code) tidak ada")?;
+    if path != "/auth/callback" || query.is_empty() {
+        return Err("path harus /auth/callback dengan query".into());
+    }
+    Ok((port, pq))
+}
+
+/// Teruskan GET callback ke listener core di 127.0.0.1:<port>.
+/// Hanya status HTTP yang dikembalikan; URL/query tidak disimpan.
+fn forward_auth_callback(raw: &str) -> Result<u16, String> {
+    use std::io::{Read, Write};
+    let (port, pq) = parse_auth_callback(raw)?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|e| format!("listener core di localhost:{port} tidak menjawab ({e})"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let req = format!("GET {pq} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("gagal kirim callback ({e})"))?;
+    let mut buf = [0u8; 512];
+    let n = stream
+        .read(&mut buf)
+        .map_err(|e| format!("gagal baca respons core ({e})"))?;
+    let head = String::from_utf8_lossy(&buf[..n]);
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse().ok())
+        .ok_or("respons core tidak dikenal")?;
+    Ok(status)
+}
+
 fn main() {
     let data_dir = host_data_dir();
     let log_path = data_dir.join("logs").join("agy-host.log");
@@ -1346,6 +1419,11 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::AuthSignedIn(percent_decode(email)));
             } else if body == "auth:login-screen" {
                 let _ = ipc_proxy.send_event(UserEvent::AuthLoginScreen);
+            } else if body == "auth:clear" {
+                let _ = ipc_proxy.send_event(UserEvent::AuthClear);
+            } else if let Some(url) = body.strip_prefix("auth:callback:") {
+                // URL callback berisi state/code: jangan pernah di-log.
+                let _ = ipc_proxy.send_event(UserEvent::AuthCallback(percent_decode(url)));
             } else if let Some(name) = body.strip_prefix("rpc:model:") {
                 let _ = ipc_proxy.send_event(UserEvent::RpcModel(percent_decode(name)));
             } else if body == "update:now" {
@@ -2365,6 +2443,33 @@ fn main() {
                 state.ui_signed_in = false;
                 state.signed_in_email.clear();
             }
+            Event::UserEvent(UserEvent::AuthClear) => {
+                if state.ui_login_screen {
+                    host_log!("state layar login dibersihkan (UI bukan layar login lagi)");
+                }
+                state.ui_login_screen = false;
+            }
+            Event::UserEvent(UserEvent::AuthCallback(url)) => {
+                // Teruskan GET ke listener callback core lokal.
+                // Query/state/code tidak disimpan dan tidak di-log.
+                let result = forward_auth_callback(&url);
+                match &result {
+                    Ok(status) => {
+                        host_log!("callback localhost diteruskan ke core: HTTP {status}");
+                        win::message_box(
+                            "Rustivity — callback terkirim",
+                            &format!("URL callback sudah diteruskan ke core lokal (HTTP {status}).\n\nKembali ke Rustivity; login harusnya lanjut. Kalau masih di layar login, tunggu sebentar lalu klik Continue bila muncul."),
+                        );
+                    }
+                    Err(e) => {
+                        host_log!("callback localhost gagal diteruskan: {e}");
+                        win::message_box(
+                            "Rustivity — callback gagal",
+                            &format!("Callback tidak bisa diteruskan: {e}\n\nPastikan URL-nya persis dari Chrome, bentuknya http://localhost:<port>/auth/callback?... dan Rustivity masih di layar login (core yang menunggu login belum di-restart)."),
+                        );
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::RpcModel(model)) => {
                 if let Some(handle) = &state.discord {
                     if let Ok(mut rpc) = handle.state.lock() {
@@ -2708,6 +2813,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_callback_validation_strict() {
+        assert_eq!(
+            parse_auth_callback("http://localhost:38871/auth/callback?state=x&code=y")
+                .unwrap()
+                .0,
+            38871
+        );
+        assert!(parse_auth_callback("http://127.0.0.1:1234/auth/callback?state=x").is_ok());
+        assert!(parse_auth_callback("https://localhost:1/auth/callback?state=x").is_err());
+        assert!(parse_auth_callback("http://evil.example:1/auth/callback?state=x").is_err());
+        assert!(parse_auth_callback("http://localhost:1/other?state=x").is_err());
+        assert!(parse_auth_callback("http://localhost:1/auth/callback").is_err());
+        assert!(parse_auth_callback("http://user@localhost:1/auth/callback?state=x").is_err());
+        assert!(parse_auth_callback("http://localhost:1/auth/callback?state=x#frag").is_err());
+    }
 
     #[test]
     fn parse_cli_flags() {

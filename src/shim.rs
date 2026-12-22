@@ -1340,8 +1340,14 @@ pub fn build_shim(config: &ShimConfig) -> String {
       var docs = __agyRpcDocs();
       for (var di = 0; di < docs.length; di++) {{
         var text = docs[di].body ? String(docs[di].body.innerText || "") : "";
-        if (/Continue with Google|Welcome to (Antigravity|Rustivity)/.test(text) &&
-            /Copy sign-in link|Enter authorization code/.test(text)) {{
+        var appShell =
+          (/New Conversation/.test(text) && /Projects/.test(text)) ||
+          /Ask anything/.test(text) ||
+          (/This Computer/.test(text) && /Turbo|Claude|Gemini|GPT/.test(text));
+        if (appShell) {{ signedIn = true; }}
+        if (!appShell &&
+            /Welcome to (Antigravity|Rustivity)/.test(text) &&
+            /Continue with Google/.test(text)) {{
           loginScreen = true;
         }}
         if (/Sign Out|Your plan:/.test(text)) {{ signedIn = true; }}
@@ -1350,15 +1356,19 @@ pub fn build_shim(config: &ShimConfig) -> String {
           signedIn = true; email = m[0];
         }}
       }}
-      var state = signedIn ? "signed-in" : (loginScreen ? "login-screen" : "");
-      if (state && state !== __agyAuthState) {{
-        __agyAuthState = state;
-        devlog("auth", state === "signed-in"
-          ? "UI signed_in (email tampil di UI)"
-          : "layar login tampil; fallback Copy sign-in link / Enter authorization code tersedia di layar");
-        ipc(state === "signed-in"
-          ? "auth:signed-in:" + encodeURIComponent(email)
-          : "auth:login-screen");
+      var state = signedIn ? "signed-in" : (loginScreen ? "login-screen" : "clear");
+      var key = state + ":" + email;
+      if (key !== __agyAuthState) {{
+        __agyAuthState = key;
+        if (state === "signed-in") {{
+          devlog("auth", "UI signed_in (app shell/email tampil)");
+          ipc("auth:signed-in:" + encodeURIComponent(email));
+        }} else if (state === "login-screen") {{
+          devlog("auth", "layar login tampil; fallback Copy sign-in link / Enter authorization code tersedia di layar");
+          ipc("auth:login-screen");
+        }} else {{
+          ipc("auth:clear");
+        }}
       }}
     }} catch (e) {{ devlog("auth", "deteksi gagal: " + e); }}
   }}
@@ -1799,6 +1809,10 @@ mod tests {
         assert!(shim.contains("__agyDetectAuth"));
         assert!(shim.contains("auth:signed-in:"));
         assert!(shim.contains("auth:login-screen"));
+        assert!(shim.contains("auth:clear"));
+        assert!(shim.contains("New Conversation"));
+        assert!(shim.contains("Ask anything"));
+        assert!(shim.contains("appShell"));
         assert!(shim.contains("Copy sign-in link"));
     }
 
