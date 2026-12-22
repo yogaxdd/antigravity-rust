@@ -136,14 +136,62 @@ pub fn profile_home(data_dir: &Path, slug: &str) -> Option<PathBuf> {
     }
 }
 
-/// Env home yang harus dipasang ke proses core.
-/// Default = kosong (warisi env asli persis seperti v0.1).
-/// Tambahan = HOME + USERPROFILE menunjuk home profil.
-pub fn home_env(data_dir: &Path, slug: &str) -> Vec<(&'static str, PathBuf)> {
+/// --app_data_dir core per profil. Default = base persis ("antigravity",
+/// data resmi tidak berubah). Tambahan = "<base>-<slug>" supaya state
+/// core terpisah walau resolusi home core mengabaikan env (known folder
+/// Windows): tes LOQ v0.2.7 menunjukkan akun kedua masih membaca state
+/// akun pertama hanya dengan override HOME+USERPROFILE.
+pub fn app_data_dir_for(base: &str, slug: &str) -> String {
+    if slug == DEFAULT_SLUG {
+        base.to_string()
+    } else {
+        format!("{base}-{slug}")
+    }
+}
+
+/// Folder-folder profil tambahan yang harus dibuat host sebelum spawn
+/// (home + AppData Roaming/Local + Temp di dalam home profil).
+/// Kosong untuk default.
+pub fn profile_dirs(data_dir: &Path, slug: &str) -> Vec<PathBuf> {
     match profile_home(data_dir, slug) {
         None => Vec::new(),
-        Some(home) => vec![("HOME", home.clone()), ("USERPROFILE", home)],
+        Some(home) => vec![
+            home.clone(),
+            home.join("AppData").join("Roaming"),
+            home.join("AppData").join("Local"),
+            home.join("AppData").join("Local").join("Temp"),
+        ],
     }
+}
+
+/// Env isolasi yang harus dipasang ke proses core.
+/// Default = kosong (warisi env asli persis seperti v0.1).
+/// Tambahan = semua jalur home/appdata/temp menunjuk ke home profil:
+/// core Go di Windows bisa membaca known folders / env lain selain
+/// USERPROFILE, jadi semuanya dialihkan, bukan cuma HOME+USERPROFILE.
+pub fn home_env(data_dir: &Path, slug: &str) -> Vec<(&'static str, String)> {
+    let Some(home) = profile_home(data_dir, slug) else {
+        return Vec::new();
+    };
+    let home_str = home.to_string_lossy().into_owned();
+    // HOMEDRIVE+HOMEPATH: turunan home profil (mis. "C:" + "\Users\...").
+    let (drive, path) = match home_str.find(':') {
+        Some(1) => (home_str[..2].to_string(), home_str[2..].to_string()),
+        _ => (String::new(), home_str.clone()),
+    };
+    let roaming = home.join("AppData").join("Roaming");
+    let local = home.join("AppData").join("Local");
+    let temp = local.join("Temp");
+    vec![
+        ("HOME", home_str.clone()),
+        ("USERPROFILE", home_str),
+        ("HOMEDRIVE", drive),
+        ("HOMEPATH", path),
+        ("APPDATA", roaming.to_string_lossy().into_owned()),
+        ("LOCALAPPDATA", local.to_string_lossy().into_owned()),
+        ("TEMP", temp.to_string_lossy().into_owned()),
+        ("TMP", temp.to_string_lossy().into_owned()),
+    ]
 }
 
 pub fn store_path(data_dir: &Path) -> PathBuf {
@@ -439,12 +487,54 @@ mod tests {
         let data = Path::new(r"C:\Users\Yoga\AppData\Local\AgyHost");
         assert!(home_env(data, DEFAULT_SLUG).is_empty());
         assert!(profile_home(data, DEFAULT_SLUG).is_none());
+        assert!(profile_dirs(data, DEFAULT_SLUG).is_empty());
         let env = home_env(data, "akun-kedua");
-        assert_eq!(env.len(), 2);
-        assert_eq!(env[0].0, "HOME");
-        assert_eq!(env[1].0, "USERPROFILE");
-        assert!(env[0].1.ends_with(Path::new("profiles/akun-kedua/home")));
-        assert_eq!(env[0].1, env[1].1);
+        let get = |k: &str| {
+            env.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| panic!("env {k} hilang"))
+        };
+        // Semua jalur home/appdata/temp harus di dalam home profil,
+        // tidak ada yang menunjuk home asli.
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+        ] {
+            let v = get(key);
+            assert!(
+                v.contains("akun-kedua"),
+                "{key}={v} tidak terisolasi ke profil"
+            );
+            assert!(!v.starts_with(r"C:\Users\Yoga\.gemini"), "{key}={v}");
+        }
+        assert_eq!(get("HOME"), get("USERPROFILE"));
+        assert!(get("APPDATA").ends_with(r"AppData\Roaming"));
+        assert!(get("LOCALAPPDATA").ends_with(r"AppData\Local"));
+        assert_eq!(get("TEMP"), get("TMP"));
+        // HOMEDRIVE+HOMEPATH merekonstruksi home profil.
+        assert_eq!(
+            format!("{}{}", get("HOMEDRIVE"), get("HOMEPATH")),
+            get("HOME")
+        );
+        assert_eq!(profile_dirs(data, "akun-kedua").len(), 4);
+    }
+
+    #[test]
+    fn app_data_dir_per_profile() {
+        // Default tidak berubah: data Antigravity resmi tetap kebawa.
+        assert_eq!(app_data_dir_for("antigravity", DEFAULT_SLUG), "antigravity");
+        assert_eq!(
+            app_data_dir_for("antigravity", "akun-kedua"),
+            "antigravity-akun-kedua"
+        );
+        // Base custom dari --app-data-dir tetap diisolasi per profil.
+        assert_eq!(app_data_dir_for("custom", "akun-2"), "custom-akun-2");
+        assert_eq!(app_data_dir_for("custom", DEFAULT_SLUG), "custom");
     }
 
     #[test]

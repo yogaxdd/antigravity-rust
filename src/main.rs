@@ -338,9 +338,15 @@ fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
         // Csrf BARU tiap spawn (termasuk ganti akun / coba lagi).
         let csrf_token = core::new_csrf_token();
         let home_env = profile::home_env(&params.data_dir, &params.profile.slug);
-        let home_dir = home_env
-            .first()
-            .map(|(_, p)| p.to_string_lossy().into_owned())
+        // Folder profil (home/AppData/Temp) dibuat host sebelum spawn.
+        for dir in profile::profile_dirs(&params.data_dir, &params.profile.slug) {
+            let _ = std::fs::create_dir_all(&dir);
+        }
+        // app_data_dir per profil: default tetap "antigravity" (data
+        // resmi), tambahan "antigravity-<slug>" (state core terpisah).
+        let app_data_dir = profile::app_data_dir_for(&params.app_data_dir, &params.profile.slug);
+        let home_dir = profile::profile_home(&params.data_dir, &params.profile.slug)
+            .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| {
                 std::env::var("USERPROFILE")
                     .or_else(|_| std::env::var("HOME"))
@@ -351,7 +357,7 @@ fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
                 core_path: params.core_path,
                 ide_version: params.ide_version,
                 csrf_token: csrf_token.clone(),
-                app_data_dir: params.app_data_dir.clone(),
+                app_data_dir: app_data_dir.clone(),
                 profile_slug: params.profile.slug.clone(),
                 home_env,
             },
@@ -367,7 +373,7 @@ fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
                     json_escape(&params.profile.slug),
                     json_escape(&params.profile.name),
                     json_escape(&home_dir),
-                    json_escape(&format!("{home_dir}\\.gemini\\{}", params.app_data_dir)),
+                    json_escape(&format!("{home_dir}\\.gemini\\{app_data_dir}")),
                     json_escape(&home_dir),
                 );
                 let url = format!(
@@ -424,7 +430,13 @@ impl HostState {
 
     fn stop_core(&mut self, allowed: &AllowedOrigin) {
         if let Some(old) = &self.running {
-            old.lock().unwrap().shutdown();
+            let mut guard = old.lock().unwrap();
+            host_log!(
+                "stop core profil {} (pid {}) sebelum ganti profil/spawn ulang",
+                self.current.slug,
+                guard.child.id()
+            );
+            guard.shutdown();
         }
         self.running = None;
         *allowed.lock().unwrap() = None;
@@ -1331,9 +1343,7 @@ fn main() {
                     // Folder .gemini profil aktif: default = home asli,
                     // tambahan = home profilnya. Di sinilah plugin +
                     // data core profil itu tinggal.
-                    let home = profile::home_env(&state.data_dir, &state.current.slug)
-                        .first()
-                        .map(|(_, p)| p.clone())
+                    let home = profile::profile_home(&state.data_dir, &state.current.slug)
                         .unwrap_or_else(|| {
                             PathBuf::from(
                                 std::env::var("USERPROFILE")

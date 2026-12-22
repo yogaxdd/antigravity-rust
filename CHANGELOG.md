@@ -1,5 +1,26 @@
 # Changelog AgyHost
 
+## v0.2.8 — 22 Des 2026
+
+- **Fix isolasi profil: akun kedua masih nyangkut akun pertama**
+  (tes LOQ Yoga v0.2.7: UI kebuka penuh + title bar terpadu tampil,
+  tapi sesudah switch/tambah akun kedua UI masih akun pertama, tidak
+  muncul layar login). Profil tambahan sebelumnya hanya override env
+  `HOME`+`USERPROFILE` dan `--app_data_dir` sama untuk semua profil.
+  Sekarang env isolasi lengkap (`HOME`, `USERPROFILE`,
+  `HOMEDRIVE`+`HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `TEMP`/`TMP`
+  ke home profil, foldernya dibuat host) dan `--app_data_dir`
+  per profil: Akun utama tetap `antigravity` (data resmi tidak
+  berubah), tambahan `antigravity-<slug>`. Runtime fragment shim
+  (home/appDataDir) mengikuti profil aktif.
+- Core lama dimatikan dan **ditunggu exit sungguhan** (maks 5 detik)
+  sebelum spawn profil berikutnya; log mencatat pid core lama/baru,
+  profil, app_data_dir, dan env isolasi tiap spawn (tanpa token).
+- WebView2 user data folder tetap bersama antar profil (trade-off:
+  membersihkannya tiap ganti akun menghapus storage semua profil);
+  `nativeStorage` shim sudah diprefix slug profil, token login
+  disimpan core di home profil.
+
 ## v0.2.7 — 22 Des 2026
 
 - **Fix pemilih akun tidak bisa diklik / tambah akun** (devlog LOQ

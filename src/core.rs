@@ -24,9 +24,9 @@ pub struct CoreConfig {
     pub app_data_dir: String,
     /// Slug profil aktif (untuk log; default = perilaku lama persis).
     pub profile_slug: String,
-    /// Env home profil tambahan (HOME+USERPROFILE). Kosong untuk
+    /// Env isolasi profil tambahan (HOME/USERPROFILE/APPDATA/dll). Kosong untuk
     /// profil default: core mewarisi env asli, login+data resmi kebawa.
-    pub home_env: Vec<(&'static str, PathBuf)>,
+    pub home_env: Vec<(&'static str, String)>,
 }
 
 /// Skema yang benar-benar dilayani core di port loopback-nya.
@@ -138,9 +138,27 @@ impl RunningCore {
                 host_log!("core sudah berhenti sendiri: {status}");
             }
             _ => {
-                host_log!("mematikan core (pid {})...", self.child.id());
+                let pid = self.child.id();
+                host_log!("mematikan core lama (pid {pid}) sebelum spawn berikutnya...");
                 let _ = self.child.kill();
-                let _ = self.child.wait();
+                // Tunggu exit sungguhan (maks 5 dtk) supaya port/state
+                // core lama tidak kepakai core profil berikutnya.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    match self.child.try_wait() {
+                        Ok(Some(status)) => {
+                            host_log!("core lama (pid {pid}) sudah mati: {status}");
+                            break;
+                        }
+                        _ if Instant::now() >= deadline => {
+                            host_log!(
+                                "PERINGATAN: core lama (pid {pid}) belum mati sesudah 5 dtk; lanjut spawn"
+                            );
+                            break;
+                        }
+                        _ => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                }
             }
         }
     }
@@ -607,17 +625,29 @@ pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<Running
     }
 
     for (key, value) in &config.home_env {
-        // Home profil tambahan dibuat host; isinya (state+token) murni
-        // urusan core, host tidak membaca/menyalin token apa pun.
-        let _ = std::fs::create_dir_all(value);
+        // Folder profil dibuat pemanggil (profile_dirs); isinya
+        // (state+token) murni urusan core, host tidak membaca token.
         command.env(key, value);
     }
+    // Diagnostik isolasi profil (tanpa token): env yang benar-benar
+    // dipasang ke core, supaya devlog/log membuktikan profil aktif.
+    let env_summary = if config.home_env.is_empty() {
+        "warisi env asli (profil default)".to_string()
+    } else {
+        config
+            .home_env
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     host_log!(
-        "spawn core: {} (ide_version={}, app_data_dir={}, profil={})",
+        "spawn core: {} (ide_version={}, app_data_dir={}, profil={}, env: {})",
         config.core_path.display(),
         config.ide_version,
         config.app_data_dir,
-        config.profile_slug
+        config.profile_slug,
+        env_summary
     );
 
     let mut child = command.spawn().map_err(|e| {

@@ -127,9 +127,20 @@ data/token yang sama.
   langsung kebawa, tidak login ulang.
 - **Akun tambahan**: tiap profil punya home sendiri di
   `%LOCALAPPDATA%\AgyHost\profiles\<slug>\home`. Core di-spawn dengan
-  env `HOME`+`USERPROFILE` menunjuk ke sana, jadi state dan token core
-  (`$HOME\.gemini\jetski-standalone-oauth-token`) terisolasi per
-  profil. Host tidak pernah membaca/menyalin/mencatat isi token; yang
+  env `HOME`, `USERPROFILE`, `HOMEDRIVE`+`HOMEPATH`, `APPDATA`,
+  `LOCALAPPDATA`, dan `TEMP`/`TMP` semuanya menunjuk ke home profil
+  (core Windows bisa membaca known folders/env lain selain
+  USERPROFILE), plus `--app_data_dir antigravity-<slug>` (Akun utama
+  tetap `antigravity`), jadi state dan token core terisolasi per
+  profil walau resolusi home core mengabaikan env. Core lama
+  dimatikan dan ditunggu exit-nya (maks 5 detik, pid tercatat di log)
+  sebelum core profil berikutnya spawn. Log host mencatat profil,
+  app_data_dir, dan env isolasi tiap spawn (tanpa token).
+  Catatan WebView2: user data folder WebView2 dipakai bersama antar
+  profil; storage shim (`nativeStorage`) diprefix slug profil jadi
+  tidak nyampur, dan membersihkan browsing data tiap ganti akun
+  sengaja tidak dilakukan karena akan menghapus storage semua profil.
+  Token login sendiri disimpan core di home profil, bukan WebView2. Host tidak pernah membaca/menyalin/mencatat isi token; yang
   disimpan host hanya metadata di
   `%LOCALAPPDATA%\AgyHost\profiles.json` (nama, slug, waktu).
 - Akun baru **mulai dari nol**: login sekali di profil itu, sesudahnya
