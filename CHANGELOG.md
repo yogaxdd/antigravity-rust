@@ -1,5 +1,38 @@
 # Changelog AgyHost
 
+## v0.3.1 — 22 Des 2026
+
+- **Zoom Ctrl+ / Ctrl- / Ctrl+0** (permintaan Yoga): Ctrl+=,
+  Ctrl++, dan numpad Add memperbesar; Ctrl+- dan numpad Subtract
+  memperkecil; Ctrl+0 reset 100%. Langkah 10%, rentang 50%–200%,
+  diterapkan ke WebView2 native (wry `zoom`), indikator persen
+  tampil sebentar, level tersimpan global di `settings.json`
+  (`zoom_percent`) dan diterapkan lagi saat buka/switch akun.
+  `electronNative.zoomIn/zoomOut/resetZoom/getZoomLevel` sekarang
+  tersambung ke mekanisme yang sama, bukan stub lagi. Shortcut
+  ditangkap shim di fase capture hanya untuk kombinasi itu.
+- **Single-instance**: mutex Windows bernama
+  `Local\AgyHost.SingleInstance`. Instance kedua memfokuskan
+  jendela instance pertama (termasuk yang sembunyi ke tray) lalu
+  keluar, tidak spawn core kedua. Mode CLI
+  (`--list-profiles`/`--check-update`/`--install-cli`) tetap boleh
+  jalan berdampingan; mutex dilepas sebelum relaunch/self-update
+  supaya proses baru tidak terblokir.
+- **Peringatan konflik conversation**: banner UI "This
+  conversation is also open in another app" muncul karena core/app
+  lain membuka data yang sama. Host kini mendeteksi proses
+  `Antigravity.exe` / `language_server*.exe` asing (bukan core
+  host ini dan bukan anaknya) saat Akun utama aktif, sebelum tiap
+  spawn, lalu menampilkan banner peringatan kuning + baris devlog
+  berisi nama proses dan pid-nya. Host tidak membunuh proses user
+  tanpa izin; tutup app resmi/instance lain dulu. README dapat
+  bagian Troubleshooting untuk banner ini.
+- Tes: Ctrl+ beberapa kali (indikator naik 110%, 120%, …), Ctrl-
+  turun, Ctrl+0 kembali 100%, tutup/buka lagi zoom tetap;
+  jalankan AgyHost.exe kedua kali — jendela pertama fokus, tidak
+  ada core kedua; buka Antigravity resmi lalu AgyHost Akun utama —
+  banner peringatan konflik tampil.
+
 ## v0.3.0 — 22 Des 2026
 
 - **Fix onboarding "One last thing before getting started…" muncul

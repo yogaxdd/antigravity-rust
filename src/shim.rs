@@ -22,6 +22,10 @@ pub struct ShimConfig {
     /// true = jendela frameless + tombol jendela overlay sebaris menu
     /// UI core (v0.2.6); false = title bar Windows bawaan, tanpa overlay.
     pub integrated_titlebar: bool,
+    /// Zoom awal persen (50–200) dari settings host; host menerapkan
+    /// zoom WebView2 native, shim hanya menampilkan indikator +
+    /// menjawab electronNative.getZoomLevel.
+    pub zoom_percent: u32,
 }
 
 fn json_escape(raw: &str) -> String {
@@ -727,6 +731,95 @@ pub fn build_shim(config: &ShimConfig) -> String {
     onActive: __agySubscribe("agyComputerPreview.onActive")
   }});
 
+  // ---- Zoom (v0.3.1): Ctrl+ / Ctrl- / Ctrl+0 ----
+  // Zoom sungguhan diterapkan host ke WebView2 native (wry zoom),
+  // langkah 10% rentang 50%–200%, tersimpan di settings host.
+  // Shim menangkap shortcut (capture, hanya kombinasi ini supaya
+  // tidak bentrok shortcut UI core), meneruskannya via ipc, dan
+  // menampilkan indikator persen sebentar.
+  var __agyZoomPercent = {zoom_percent};
+  var __agyZoomIndicator = null;
+  var __agyZoomTimer = null;
+  window.__agySetZoom = function (percent, show) {{
+    __agyZoomPercent = percent;
+    if (!show || !document.body) {{ return; }}
+    if (!__agyZoomIndicator) {{
+      __agyZoomIndicator = document.createElement("div");
+      __agyZoomIndicator.id = "agyhost-zoom-indicator";
+      __agyZoomIndicator.style.cssText = "position:fixed;top:44px;left:50%;" +
+        "transform:translateX(-50%);z-index:2147483647;pointer-events:none;" +
+        "background:rgba(20,20,20,.88);color:#fff;border:1px solid #555;" +
+        "border-radius:999px;padding:4px 14px;font:13px 'Segoe UI',sans-serif;" +
+        "opacity:0;transition:opacity .18s";
+      document.body.appendChild(__agyZoomIndicator);
+    }}
+    __agyZoomIndicator.textContent = percent + "%";
+    __agyZoomIndicator.style.opacity = "1";
+    if (__agyZoomTimer) {{ clearTimeout(__agyZoomTimer); }}
+    __agyZoomTimer = setTimeout(function () {{
+      if (__agyZoomIndicator) {{ __agyZoomIndicator.style.opacity = "0"; }}
+    }}, 900);
+  }};
+  function __agyZoom(action) {{ ipc("window:" + action); }}
+  window.addEventListener("keydown", function (event) {{
+    if (!event.ctrlKey || event.altKey || event.metaKey) {{ return; }}
+    var key = event.key;
+    if (key === "=" || key === "+" || key === "Add") {{
+      event.preventDefault(); event.stopPropagation();
+      __agyZoom("zoomIn");
+    }} else if (key === "-" || key === "_" || key === "Subtract") {{
+      event.preventDefault(); event.stopPropagation();
+      __agyZoom("zoomOut");
+    }} else if (key === "0") {{
+      event.preventDefault(); event.stopPropagation();
+      __agyZoom("zoomReset");
+    }}
+  }}, true);
+
+  // ---- Peringatan konflik conversation (v0.3.1) ----
+  // Host mendeteksi Antigravity resmi/core lain yang jalan dengan
+  // data sama (penyebab banner "This conversation is also open in
+  // another app") lalu memanggil ini. Banner bisa ditutup; pesan
+  // sama tidak ditampilkan lagi di halaman ini sesudah ditutup.
+  var __agyWarnDismissed = "";
+  var __agyWarnPending = "";
+  function __agyWarnInstall() {{
+    if (!__agyWarnPending || !document.body) {{ return; }}
+    if (__agyWarnPending === __agyWarnDismissed) {{ return; }}
+    var old = document.getElementById("agyhost-conflict-warning");
+    if (old) {{ old.remove(); }}
+    var bar = document.createElement("div");
+    bar.id = "agyhost-conflict-warning";
+    bar.style.cssText = "position:fixed;top:40px;left:50%;" +
+      "transform:translateX(-50%);z-index:2147483646;max-width:min(720px,92vw);" +
+      "background:rgba(69,39,4,.96);color:#fde68a;border:1px solid #b45309;" +
+      "border-radius:8px;padding:8px 12px;font:13px/1.45 'Segoe UI',sans-serif;" +
+      "display:flex;gap:10px;align-items:flex-start;pointer-events:auto;" +
+      "box-shadow:0 8px 32px rgba(0,0,0,.55)";
+    var text = document.createElement("span");
+    text.textContent = __agyWarnPending;
+    text.style.flex = "1";
+    var close = document.createElement("button");
+    close.textContent = "Tutup";
+    close.style.cssText = "background:transparent;color:#fde68a;" +
+      "border:1px solid #b45309;border-radius:5px;padding:2px 10px;" +
+      "font:12px 'Segoe UI',sans-serif;cursor:pointer";
+    close.addEventListener("click", function () {{
+      __agyWarnDismissed = __agyWarnPending;
+      bar.remove();
+    }});
+    bar.appendChild(text); bar.appendChild(close);
+    document.body.appendChild(bar);
+  }}
+  window.__agyHostWarn = function (message) {{
+    __agyWarnPending = String(message || "");
+    devlog("peringatan", __agyWarnPending);
+    __agyWarnInstall();
+  }};
+  if (document.readyState === "loading") {{
+    document.addEventListener("DOMContentLoaded", __agyWarnInstall);
+  }}
+
   // electronNative resmi: window controls diteruskan ke host via ipc,
   // sisanya stub jujur resolve nilai aman.
   function __agyWindowControl(action) {{
@@ -736,7 +829,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }};
   }}
   window.electronNative = Object.freeze({{
-    getZoomLevel: function () {{ return 1; }},
+    getZoomLevel: function () {{ return __agyZoomPercent / 100; }},
     getPathForFile: function (file) {{ return (file && file.path) || ""; }},
     setTitleBarOverlay: __agyStub("electronNative.setTitleBarOverlay", undefined),
     minimize: __agyWindowControl("minimize"),
@@ -752,9 +845,9 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }},
     close: __agyWindowControl("close"),
     toggleDevTools: __agyWindowControl("toggleDevTools"),
-    zoomIn: function () {{ devlog("bridge-stub", "electronNative.zoomIn belum didukung"); }},
-    zoomOut: function () {{ devlog("bridge-stub", "electronNative.zoomOut belum didukung"); }},
-    resetZoom: function () {{ devlog("bridge-stub", "electronNative.resetZoom belum didukung"); }},
+    zoomIn: function () {{ __agyZoom("zoomIn"); }},
+    zoomOut: function () {{ __agyZoom("zoomOut"); }},
+    resetZoom: function () {{ __agyZoom("zoomReset"); }},
     openExternal: function (url) {{
       ipc("openUrl:" + String(url || ""));
       return Promise.resolve();
@@ -836,6 +929,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
         appdata = json_string(&config.app_data_dir),
         host_version = env!("CARGO_PKG_VERSION"),
         integrated = config.integrated_titlebar,
+        zoom_percent = config.zoom_percent,
     )
 }
 
@@ -852,6 +946,7 @@ mod tests {
             tmp_dir: r"C:\Users\Yoga\AppData\Local\Temp".into(),
             app_data_dir: r"C:\Users\Yoga\.gemini\antigravity".into(),
             integrated_titlebar: true,
+            zoom_percent: 110,
         });
         assert!(shim.contains("window.__APP_CONFIG__"));
         assert!(shim.contains("window.location.port"));
@@ -910,6 +1005,21 @@ mod tests {
         assert!(shim.contains("__agyStorageMigrateLocal"));
         assert!(shim.contains("agyhost:nativeStorage:"));
         assert!(!shim.contains("window.localStorage.setItem(__agyStorageKey"));
+        // Zoom Ctrl+/Ctrl-/Ctrl+0 (v0.3.1): handler capture, numpad,
+        // indikator persen, electronNative tersambung, awal 110%.
+        assert!(shim.contains("var __agyZoomPercent = 110;"));
+        assert!(shim.contains("key === \"Add\""));
+        assert!(shim.contains("key === \"Subtract\""));
+        assert!(shim.contains("__agyZoom(\"zoomIn\")"));
+        assert!(shim.contains("__agyZoom(\"zoomOut\")"));
+        assert!(shim.contains("__agyZoom(\"zoomReset\")"));
+        assert!(shim.contains("agyhost-zoom-indicator"));
+        assert!(shim.contains("window.__agySetZoom"));
+        assert!(shim.contains("getZoomLevel: function () { return __agyZoomPercent / 100; }"));
+        assert!(!shim.contains("electronNative.zoomIn belum didukung"));
+        // Peringatan konflik conversation (v0.3.1).
+        assert!(shim.contains("window.__agyHostWarn"));
+        assert!(shim.contains("agyhost-conflict-warning"));
     }
 
     #[test]
@@ -921,6 +1031,7 @@ mod tests {
             tmp_dir: r"C:\Temp".into(),
             app_data_dir: r"C:\Users\Yoga\.gemini\antigravity".into(),
             integrated_titlebar: false,
+            zoom_percent: 100,
         });
         assert!(shim.contains("var __agyIntegratedTitlebar = false;"));
     }

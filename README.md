@@ -151,6 +151,15 @@ core profil yang belum selesai login.
   bukan localStorage WebView2 yang origin-bound ke port acak core
   (itu penyebab modal onboarding "One last thing…" muncul tiap
   buka di versi lama).
+- **Zoom** (v0.3.1) — **Ctrl+** / **Ctrl+=** memperbesar,
+  **Ctrl-** memperkecil, **Ctrl+0** kembali 100% (numpad Add/
+  Subtract juga bisa). Langkah 10%, rentang 50%–200%, zoom
+  WebView2 native, indikator persen tampil sebentar, levelnya
+  tersimpan di `settings.json` dan diterapkan lagi saat buka /
+  switch akun.
+- **Single-instance** (v0.3.1) — membuka AgyHost kedua tidak
+  menyalakan core kedua; jendela instance pertama difokuskan
+  (termasuk dari tray) lalu instance kedua keluar.
 
 ## Peringatan: cek versi core (bug SSD)
 
@@ -204,6 +213,22 @@ Belum terverifikasi end-to-end, anggap eksperimental:
 Jangan jalankan AgyHost dan Antigravity resmi bersamaan dengan
 akun utama yang sama sebelum jelas aman: dua core bisa berebut
 data/token yang sama.
+
+## Troubleshooting
+
+### "This conversation is also open in another app"
+
+Banner itu dari core: conversation yang sama sedang terbuka di
+app lain dengan data yang sama. Penyebab tersering: Antigravity
+resmi masih jalan (termasuk sembunyi di tray) bersamaan dengan
+AgyHost Akun utama, atau AgyHost dibuka dua kali di versi lama.
+Sejak v0.3.1 AgyHost single-instance dan menampilkan peringatan
+kuning bila mendeteksi proses `Antigravity.exe` /
+`language_server*.exe` asing saat Akun utama aktif — tapi host
+**tidak membunuh proses apa pun tanpa izinmu**. Solusinya: tutup
+Antigravity resmi / instance lain itu (cek tray dan Task Manager),
+lalu pakai satu app saja untuk akun utama. Mengirim pesan dari
+dua app sekaligus bisa membuat conversation konflik.
 
 ## Opsi command line
 

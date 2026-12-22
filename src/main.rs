@@ -34,6 +34,13 @@
 //! localStorage WebView2 yang origin-bound ke port acak core, jadi
 //! flag onboarding selesai hilang dan modal "One last thing…"
 //! muncul tiap buka.
+//!
+//! v0.3.1: zoom Ctrl+/Ctrl-/Ctrl+0 (WebView2 native, langkah 10%,
+//! 50%–200%, tersimpan di settings), single-instance (mutex
+//! Windows; instance kedua fokuskan jendela pertama lalu keluar),
+//! dan deteksi Antigravity resmi/core asing dengan data sama ->
+//! peringatan banner konflik conversation, tanpa membunuh proses
+//! user.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -205,11 +212,40 @@ fn host_data_dir() -> PathBuf {
 }
 
 /// Settings host sederhana di %LOCALAPPDATA%\AgyHost\settings.json:
-/// close_to_tray + integrated_titlebar, dua-duanya default true.
+/// close_to_tray + integrated_titlebar (default true) dan
+/// zoom_percent global (default 100, langkah 10, rentang 50–200).
 #[derive(Clone, Copy)]
 struct HostSettings {
     close_to_tray: bool,
     integrated_titlebar: bool,
+    zoom_percent: u32,
+}
+
+pub const ZOOM_MIN: u32 = 50;
+pub const ZOOM_MAX: u32 = 200;
+pub const ZOOM_STEP: u32 = 10;
+
+/// Clamp + snap ke kelipatan langkah zoom.
+fn zoom_clamp(percent: u32) -> u32 {
+    let snapped = ((percent + ZOOM_STEP / 2) / ZOOM_STEP) * ZOOM_STEP;
+    snapped.clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+/// Satu langkah zoom in (+1) / out (-1) dari persen sekarang.
+fn zoom_step(current: u32, steps: i32) -> u32 {
+    let next = current as i32 + steps * ZOOM_STEP as i32;
+    zoom_clamp(next.clamp(0, 1000) as u32)
+}
+
+fn parse_zoom_setting(raw: &str) -> u32 {
+    let needle = "\"zoom_percent\"";
+    let Some(pos) = raw.find(needle) else {
+        return 100;
+    };
+    let rest = raw[pos + needle.len()..].trim_start_matches(|c: char| c != ':');
+    let rest = rest.trim_start_matches(':').trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().map(zoom_clamp).unwrap_or(100)
 }
 
 fn load_settings(data_dir: &std::path::Path) -> HostSettings {
@@ -217,6 +253,7 @@ fn load_settings(data_dir: &std::path::Path) -> HostSettings {
     HostSettings {
         close_to_tray: parse_bool_setting(&raw, "close_to_tray"),
         integrated_titlebar: parse_bool_setting(&raw, "integrated_titlebar"),
+        zoom_percent: parse_zoom_setting(&raw),
     }
 }
 
@@ -233,8 +270,10 @@ fn parse_bool_setting(raw: &str, key: &str) -> bool {
 fn save_settings(data_dir: &std::path::Path, settings: HostSettings) {
     let _ = std::fs::create_dir_all(data_dir);
     let body = format!(
-        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}}}\n",
-        settings.close_to_tray, settings.integrated_titlebar
+        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}, \"zoom_percent\": {}}}\n",
+        settings.close_to_tray,
+        settings.integrated_titlebar,
+        zoom_clamp(settings.zoom_percent)
     );
     if let Err(e) = std::fs::write(data_dir.join("settings.json"), body) {
         host_log!("PERINGATAN: gagal menyimpan settings.json: {e}");
@@ -508,6 +547,10 @@ struct HostState {
     updating: bool,
     close_to_tray: bool,
     integrated_titlebar: bool,
+    zoom_percent: u32,
+    /// Peringatan core/app asing dengan data sama (banner konflik
+    /// conversation); None = bersih. Diperbarui sebelum tiap spawn.
+    conflict_warning: Option<String>,
 }
 
 impl HostState {
@@ -515,6 +558,56 @@ impl HostState {
         if let Err(e) = profile::save_store(&self.data_dir, &self.store) {
             host_log!("PERINGATAN: gagal menyimpan profiles.json: {e}");
         }
+    }
+
+    fn save_host_settings(&self) {
+        save_settings(
+            &self.data_dir,
+            HostSettings {
+                close_to_tray: self.close_to_tray,
+                integrated_titlebar: self.integrated_titlebar,
+                zoom_percent: self.zoom_percent,
+            },
+        );
+    }
+
+    /// Deteksi Antigravity resmi/core lain yang jalan dengan data
+    /// sama (penyebab banner "This conversation is also open in
+    /// another app"). Hanya relevan profil default, yang datanya
+    /// sama persis dengan app resmi; profil tambahan terisolasi.
+    /// Tidak pernah membunuh proses user — hanya peringatan.
+    fn refresh_conflict_warning(&mut self) {
+        if self.current.slug != profile::DEFAULT_SLUG {
+            self.conflict_warning = None;
+            return;
+        }
+        let own_core_pid = self
+            .running
+            .as_ref()
+            .map(|core| core.lock().unwrap().child.id());
+        let foreign = win::foreign_antigravity_processes(
+            &win::list_processes(),
+            std::process::id(),
+            own_core_pid,
+        );
+        if foreign.is_empty() {
+            self.conflict_warning = None;
+            return;
+        }
+        let list = foreign
+            .iter()
+            .map(|p| format!("{} (pid {})", p.exe_name, p.pid))
+            .collect::<Vec<_>>()
+            .join(", ");
+        host_log!(
+            "PERINGATAN konflik conversation: proses Antigravity/core asing terdeteksi: {list}"
+        );
+        self.conflict_warning = Some(format!(
+            "Antigravity resmi / core lain terdeteksi sedang jalan: {list}. \
+             Conversation yang sama terbuka di dua app bisa konflik \
+             (banner \"also open in another app\"). Tutup app resmi / \
+             instance lain dulu, lalu pakai satu app saja."
+        ));
     }
 
     fn stop_core(&mut self, allowed: &AllowedOrigin) {
@@ -694,6 +787,22 @@ fn main() {
         }
     };
 
+    // Single-instance (v0.3.1): instance kedua fokuskan jendela
+    // instance pertama lalu keluar, jangan spawn core kedua.
+    // Mode CLI di atas (--list-profiles/--check-update/--install-cli)
+    // tetap boleh jalan berdampingan.
+    let mut instance_guard = match win::acquire_single_instance() {
+        Some(guard) => Some(guard),
+        None => {
+            host_log!(
+                "instance AgyHost lain sudah jalan; fokuskan jendelanya, instance ini keluar"
+            );
+            win::focus_existing_instance();
+            return;
+        }
+    };
+
+    let host_settings = load_settings(&data_dir);
     let mut state = HostState {
         data_dir: data_dir.clone(),
         store,
@@ -708,10 +817,13 @@ fn main() {
         pending_update: None,
         update_dismissed: false,
         updating: false,
-        close_to_tray: load_settings(&data_dir).close_to_tray,
-        integrated_titlebar: !args.native_titlebar && load_settings(&data_dir).integrated_titlebar,
+        close_to_tray: host_settings.close_to_tray,
+        integrated_titlebar: !args.native_titlebar && host_settings.integrated_titlebar,
+        zoom_percent: host_settings.zoom_percent,
+        conflict_warning: None,
     };
     state.refresh_version(args.ide_version_override.as_deref());
+    state.refresh_conflict_warning();
 
     // Jendela + splash/picker/provision langsung.
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -746,6 +858,7 @@ fn main() {
         tmp_dir: std::env::temp_dir().to_string_lossy().into_owned(),
         app_data_dir: format!("{home_dir}\\.gemini\\{}", args.app_data_dir),
         integrated_titlebar: state.integrated_titlebar,
+        zoom_percent: state.zoom_percent,
     });
 
     let log_path_text = log_path.to_string_lossy().into_owned();
@@ -884,6 +997,16 @@ fn main() {
         )),
     };
 
+    // Zoom tersimpan diterapkan ke WebView2 native sejak splash.
+    if let Err(e) = webview.zoom(state.zoom_percent as f64 / 100.0) {
+        host_log!(
+            "PERINGATAN: gagal menerapkan zoom {}%: {e}",
+            state.zoom_percent
+        );
+    } else {
+        host_log!("zoom awal {}% diterapkan", state.zoom_percent);
+    }
+
     let proxy = event_loop.create_proxy();
     let app_data_dir_arg = args.app_data_dir.clone();
     let port_timeout = Duration::from_secs(args.port_timeout_secs);
@@ -991,6 +1114,7 @@ fn main() {
                 state.generation += 1;
                 let generation = state.generation;
                 if let Some(core_path) = state.core_path.clone() {
+                    state.refresh_conflict_warning();
                     // Splash pindah akun satu klik: nama tujuan +
                     // petunjuk login bila profil tujuan belum login.
                     let needs_login = login_status_of(&state, &state.current.slug)
@@ -1028,6 +1152,20 @@ fn main() {
                         let _ = webview
                             .evaluate_script(&splash::show_update_banner_js(&info.version));
                     }
+                }
+            }};
+        }
+
+        // Banner peringatan konflik conversation (core/app asing).
+        // Shim mendedupe pesan yang sudah ditutup user di halaman
+        // yang sama, jadi aman ditampilkan ulang berkala.
+        macro_rules! apply_conflict_warning {
+            () => {{
+                if let Some(warning) = &state.conflict_warning {
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__agyHostWarn && window.__agyHostWarn(\"{}\")",
+                        json_escape(warning)
+                    ));
                 }
             }};
         }
@@ -1109,6 +1247,13 @@ fn main() {
                 if let Err(e) = webview.load_url(&url) {
                     host_log!("gagal navigasi ke UI core: {e}");
                 }
+                // Zoom tersimpan diterapkan lagi sesudah navigasi
+                // (switch akun / spawn ulang tidak mereset zoom).
+                let _ = webview.zoom(state.zoom_percent as f64 / 100.0);
+                let _ = webview.evaluate_script(&format!(
+                    "window.__agySetZoom && window.__agySetZoom({}, false)",
+                    state.zoom_percent
+                ));
                 // Snapshot storage besar disuntik sesudah navigasi;
                 // ulangi beberapa kali karena evaluate_script ke
                 // halaman yang belum load bisa hilang (getItems shim
@@ -1129,7 +1274,9 @@ fn main() {
                 // banner lama hilang). Delay kecil supaya DOM siap;
                 // evaluate_script ke halaman yang belum load bisa
                 // hilang, jadi banner juga muncul lagi saat ganti akun.
-                if state.pending_update.is_some() && !state.update_dismissed {
+                if (state.pending_update.is_some() && !state.update_dismissed)
+                    || state.conflict_warning.is_some()
+                {
                     let banner_proxy = proxy.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_secs(3));
@@ -1137,6 +1284,7 @@ fn main() {
                             .send_event(UserEvent::UpdateProgress(String::new()));
                     });
                 }
+                apply_conflict_warning!();
             }
             Event::UserEvent(UserEvent::StorageInject(generation, js)) => {
                 if generation == state.generation {
@@ -1466,6 +1614,7 @@ fn main() {
                     // Sinyal tampilkan ulang banner (mis. setelah UI
                     // core selesai load).
                     apply_update_banner!();
+                    apply_conflict_warning!();
                 } else {
                     let _ = webview.evaluate_script(&splash::set_update_status_js(&status));
                 }
@@ -1481,6 +1630,8 @@ fn main() {
                 host_log!("update terpasang; restart ke exe baru: {}", exe.display());
                 state.stop_core(&allowed);
                 drop(tray_icon.take());
+                // Lepas mutex single-instance untuk proses baru.
+                drop(instance_guard.take());
                 let args: Vec<String> = std::env::args().skip(1).collect();
                 match std::process::Command::new(&exe).args(&args).spawn() {
                     Ok(_) => {
@@ -1529,6 +1680,22 @@ fn main() {
                             let _ = window.drag_resize_window(direction);
                         }
                     }
+                    "zoomIn" | "zoomOut" | "zoomReset" => {
+                        state.zoom_percent = match action.as_str() {
+                            "zoomIn" => zoom_step(state.zoom_percent, 1),
+                            "zoomOut" => zoom_step(state.zoom_percent, -1),
+                            _ => 100,
+                        };
+                        if let Err(e) = webview.zoom(state.zoom_percent as f64 / 100.0) {
+                            host_log!("PERINGATAN: zoom {}% gagal: {e}", state.zoom_percent);
+                        }
+                        state.save_host_settings();
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__agySetZoom && window.__agySetZoom({}, true)",
+                            state.zoom_percent
+                        ));
+                        host_log!("zoom {}%", state.zoom_percent);
+                    }
                     "minimize" => window.set_minimized(true),
                     "maximize" => window.set_maximized(true),
                     "unmaximize" => window.set_maximized(false),
@@ -1544,6 +1711,9 @@ fn main() {
                     }
                     "relaunch" => {
                         state.stop_core(&allowed);
+                        // Lepas mutex single-instance supaya instance
+                        // baru tidak mengira kita masih jalan.
+                        drop(instance_guard.take());
                         if let Ok(exe) = std::env::current_exe() {
                             let _ = std::process::Command::new(exe).spawn();
                         }
@@ -1641,13 +1811,7 @@ fn main() {
                 tray::TrayAction::ToggleCloseToTray => {
                     state.close_to_tray = !state.close_to_tray;
                     tray::set_close_to_tray(state.close_to_tray);
-                    save_settings(
-                        &state.data_dir,
-                        HostSettings {
-                            close_to_tray: state.close_to_tray,
-                            integrated_titlebar: state.integrated_titlebar,
-                        },
-                    );
+                    state.save_host_settings();
                     host_log!(
                         "tutup ke tray: {}",
                         if state.close_to_tray { "ON" } else { "OFF" }
@@ -1656,13 +1820,7 @@ fn main() {
                 tray::TrayAction::ToggleIntegratedTitlebar => {
                     state.integrated_titlebar = !state.integrated_titlebar;
                     tray::set_integrated_titlebar(state.integrated_titlebar);
-                    save_settings(
-                        &state.data_dir,
-                        HostSettings {
-                            close_to_tray: state.close_to_tray,
-                            integrated_titlebar: state.integrated_titlebar,
-                        },
-                    );
+                    state.save_host_settings();
                     host_log!(
                         "title bar terpadu: {} (berlaku sesudah restart)",
                         if state.integrated_titlebar { "ON" } else { "OFF" }
@@ -1728,6 +1886,22 @@ mod tests {
         ));
         let args = parse_args_from(["--native-titlebar".to_string()].into_iter()).unwrap();
         assert!(args.native_titlebar);
+    }
+
+    #[test]
+    fn zoom_step_clamp_reset() {
+        assert_eq!(zoom_step(100, 1), 110);
+        assert_eq!(zoom_step(100, -1), 90);
+        assert_eq!(zoom_step(200, 1), 200);
+        assert_eq!(zoom_step(50, -1), 50);
+        assert_eq!(zoom_clamp(0), 50);
+        assert_eq!(zoom_clamp(999), 200);
+        assert_eq!(zoom_clamp(114), 110);
+        assert_eq!(zoom_clamp(115), 120);
+        assert_eq!(parse_zoom_setting(""), 100);
+        assert_eq!(parse_zoom_setting("{\"zoom_percent\": 130}"), 130);
+        assert_eq!(parse_zoom_setting("{\"zoom_percent\": 999}"), 200);
+        assert_eq!(parse_zoom_setting("{\"zoom_percent\": \"x\"}"), 100);
     }
 
     #[test]

@@ -406,3 +406,242 @@ unsafe extern "system" fn frameless_proc(
         }
     }
 }
+
+/// Single-instance (v0.3.1): mutex Windows bernama. Instance kedua
+/// tidak boleh spawn core kedua (conversation yang sama terbuka di
+/// dua app -> banner konflik dari core); dia memfokuskan jendela
+/// instance pertama lalu keluar.
+#[cfg(windows)]
+pub struct InstanceGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub struct InstanceGuard;
+
+/// Some(guard) = instance pertama; None = sudah ada instance lain.
+#[cfg(windows)]
+pub fn acquire_single_instance() -> Option<InstanceGuard> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name = wide("Local\\AgyHost.SingleInstance");
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            // Gagal membuat mutex bukan alasan memblokir user.
+            return Some(InstanceGuard {
+                handle: std::ptr::null_mut(),
+            });
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+            return None;
+        }
+        Some(InstanceGuard { handle })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn acquire_single_instance() -> Option<InstanceGuard> {
+    Some(InstanceGuard)
+}
+
+/// Fokuskan jendela AgyHost instance pertama (termasuk yang sembunyi
+/// ke tray): cari jendela milik proses AgyHost.exe lain, restore +
+/// foreground. Best-effort; false bila tidak ketemu.
+#[cfg(windows)]
+pub fn focus_existing_instance() -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    type WinBool = i32;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, ShowWindow,
+        SW_RESTORE, SW_SHOW,
+    };
+
+    struct Search {
+        own_pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> WinBool {
+        let search = &mut *(lparam as *mut Search);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == search.own_pid {
+            return 1;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return 1;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok =
+            QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        windows_sys::Win32::Foundation::CloseHandle(process);
+        if ok == 0 {
+            return 1;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+        if path.ends_with("\\agyhost.exe") || path.ends_with("/agyhost.exe") {
+            // Jendela utama (bukan tooltip tray dsb): yang pernah
+            // terlihat atau jendela pertama yang cocok.
+            search.found = hwnd;
+            if IsWindowVisible(hwnd) != 0 {
+                return 0;
+            }
+        }
+        1
+    }
+
+    let mut search = Search {
+        own_pid: std::process::id(),
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut search as *mut Search as LPARAM);
+        if search.found.is_null() {
+            return false;
+        }
+        ShowWindow(search.found, SW_SHOW);
+        ShowWindow(search.found, SW_RESTORE);
+        SetForegroundWindow(search.found) != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn focus_existing_instance() -> bool {
+    false
+}
+
+/// Satu proses dari snapshot ToolHelp: pid, pid induk, nama exe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcInfo {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub exe_name: String,
+}
+
+/// Daftar proses berjalan (nama exe saja, tanpa path/argumen).
+#[cfg(windows)]
+pub fn list_processes() -> Vec<ProcInfo> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut out = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot.is_null() || snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let name_len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                out.push(ProcInfo {
+                    pid: entry.th32ProcessID,
+                    parent_pid: entry.th32ParentProcessID,
+                    exe_name: String::from_utf16_lossy(&entry.szExeFile[..name_len]),
+                });
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        windows_sys::Win32::Foundation::CloseHandle(snapshot);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn list_processes() -> Vec<ProcInfo> {
+    Vec::new()
+}
+
+/// Proses Antigravity/core ASING: language_server/Antigravity yang
+/// bukan milik host ini (bukan pid kita, bukan core kita, bukan anak
+/// core kita). Inilah yang bikin banner "This conversation is also
+/// open in another app" bila datanya sama dengan profil aktif.
+/// Logika murni supaya bisa di-unit-test tanpa Windows.
+pub fn foreign_antigravity_processes(
+    processes: &[ProcInfo],
+    own_pid: u32,
+    own_core_pid: Option<u32>,
+) -> Vec<ProcInfo> {
+    processes
+        .iter()
+        .filter(|p| {
+            let name = p.exe_name.to_lowercase();
+            let is_core = name.starts_with("language_server") && name.ends_with(".exe");
+            let is_app = name == "antigravity.exe";
+            if !is_core && !is_app {
+                return false;
+            }
+            if p.pid == own_pid || Some(p.pid) == own_core_pid {
+                return false;
+            }
+            // Anak core kita (sidecar) dan anak host bukan asing.
+            if p.parent_pid == own_pid || Some(p.parent_pid) == own_core_pid {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(pid: u32, parent_pid: u32, exe_name: &str) -> ProcInfo {
+        ProcInfo {
+            pid,
+            parent_pid,
+            exe_name: exe_name.to_string(),
+        }
+    }
+
+    #[test]
+    fn foreign_detection_excludes_own_core_and_children() {
+        let processes = vec![
+            proc(100, 1, "AgyHost.exe"),
+            proc(200, 100, "language_server.exe"), // core kita
+            proc(201, 200, "language_server.exe"), // anak core kita
+            proc(300, 1, "Antigravity.exe"),       // app resmi
+            proc(301, 300, "language_server_windows_x64.exe"), // core resmi
+            proc(400, 1, "chrome.exe"),
+            proc(500, 1, "language_server.exe"), // core lain (CLI/IDE)
+        ];
+        let foreign = foreign_antigravity_processes(&processes, 100, Some(200));
+        let pids: Vec<u32> = foreign.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![300, 301, 500]);
+    }
+
+    #[test]
+    fn foreign_detection_before_own_core_spawn() {
+        let processes = vec![proc(100, 1, "AgyHost.exe"), proc(300, 1, "antigravity.EXE")];
+        let foreign = foreign_antigravity_processes(&processes, 100, None);
+        assert_eq!(foreign.len(), 1);
+        assert_eq!(foreign[0].pid, 300);
+        assert!(foreign_antigravity_processes(&[], 100, None).is_empty());
+    }
+}
