@@ -855,7 +855,9 @@ mod tests {
         let cards = account_cards(&store, &p.slug, &data, Some(&real_home));
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].profile.slug, DEFAULT_SLUG);
-        assert_eq!(cards[0].login, LoginStatus::NotLoggedIn);
+        // Akun utama token tidak ketemu = Unknown, bukan Belum
+        // login (core bisa signed_in lewat jalur lain).
+        assert_eq!(cards[0].login, LoginStatus::Unknown);
         assert!(!cards[0].is_current && !cards[0].is_last);
         assert_eq!(cards[1].profile.slug, p.slug);
         assert_eq!(cards[1].login, LoginStatus::LoggedIn);
