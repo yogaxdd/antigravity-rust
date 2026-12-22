@@ -2,7 +2,7 @@
 //! berlatar gradien merah api (permintaan Yoga) dengan logo A kiriman
 //! pemilik repo, di-embed di dalam binary — tanpa file eksternal.
 
-use crate::profile::{Profile, DEFAULT_SLUG};
+use crate::profile::{AccountCard, LoginStatus};
 
 pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -84,6 +84,17 @@ const STYLE: &str = r#"
   .add-row input:focus { border-color: #ffb703; }
   .add-row button { margin-top: 0; }
   .hint { margin-top: 16px; color: #ffd9c9; font-size: 12.5px; line-height: 1.5; }
+  .badges { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+  .badge {
+    font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 9px;
+    background: rgba(255,183,3,.16); color: #ffb703; border: 1px solid rgba(255,183,3,.45);
+  }
+  .badge.login-ok { background: rgba(80,200,120,.14); color: #7ee2a0; border-color: rgba(80,200,120,.45); }
+  .badge.login-no { background: rgba(255,255,255,.08); color: #ffd9c9; border-color: rgba(255,140,90,.4); }
+  .profile .enter {
+    margin: 0; padding: 8px 18px; font-size: 13px; flex: none;
+  }
+  .add-title { margin: 26px auto 0; max-width: 420px; text-align: left; font-size: 14px; font-weight: 600; color: #fff5f0; }
   .progress {
     margin: 22px auto 0; max-width: 420px; height: 8px; border-radius: 999px;
     background: rgba(43,3,6,.7); overflow: hidden; display: none;
@@ -208,12 +219,14 @@ Path yang sudah dicoba:
     )
 }
 
-/// Pemilih profil fast switch. Klik profil = langsung start profil itu.
-/// Tambah profil = login sekali di profil baru, token tersimpan oleh core
-/// di home profil itu. Hapus hanya profil tambahan, dengan konfirmasi.
-pub fn picker_html(profiles: &[Profile], last_slug: &str, notice: Option<&str>) -> String {
+/// Account manager: daftar kartu akun (nama, badge Aktif/Terakhir
+/// dipakai, status login dari metadata file token core — isi token
+/// tidak pernah dibaca host), tombol Masuk/Switch satu klik, hapus
+/// untuk profil tambahan, dan tambah akun yang jelas.
+pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
     let mut rows = String::new();
-    for p in profiles {
+    for card in cards {
+        let p = &card.profile;
         let initial = p
             .name
             .chars()
@@ -222,18 +235,29 @@ pub fn picker_html(profiles: &[Profile], last_slug: &str, notice: Option<&str>) 
             .to_uppercase()
             .to_string();
         let sub = if p.is_default() {
-            "Login + data Antigravity resmi".to_string()
-        } else if p.slug == last_slug {
-            "Terakhir dipakai · data terpisah".to_string()
+            "Login + data Antigravity resmi"
         } else {
-            "Data + login terpisah".to_string()
+            "Data + login terpisah di profil ini"
         };
-        let last_badge = if p.slug == last_slug && p.slug != DEFAULT_SLUG {
-            ""
-        } else if p.slug == last_slug {
-            " · terakhir dipakai"
+        let mut badges = String::new();
+        if card.is_current {
+            badges.push_str(r#"<span class="badge">Aktif</span>"#);
+        }
+        if card.is_last {
+            badges.push_str(r#"<span class="badge">Terakhir dipakai</span>"#);
+        }
+        let login_class = match card.login {
+            LoginStatus::LoggedIn => "badge login-ok",
+            _ => "badge login-no",
+        };
+        badges.push_str(&format!(
+            r#"<span class="{login_class}">{}</span>"#,
+            card.login.label()
+        ));
+        let enter_label = if card.is_current || card.is_last {
+            "Masuk"
         } else {
-            ""
+            "Switch"
         };
         let delete_btn = if p.is_default() {
             String::new()
@@ -248,12 +272,12 @@ pub fn picker_html(profiles: &[Profile], last_slug: &str, notice: Option<&str>) 
             r#"<div class="profile" onclick="window.__agyHostPage.ipc('profile:select:{slug}')">
 <div class="avatar">{initial}</div>
 <div class="meta"><div class="name">{name}</div>
-<div class="sub">{sub}{last_badge}</div></div>
-{delete_btn}</div>"#,
+<div class="sub">{sub}</div>
+<div class="badges">{badges}</div></div>
+{delete_btn}<button class="enter">{enter_label}</button></div>"#,
             slug = html_escape(&p.slug),
             initial = html_escape(&initial),
             name = html_escape(&p.name),
-            sub = html_escape(&sub),
         ));
     }
     let notice_html = match notice {
@@ -261,22 +285,51 @@ pub fn picker_html(profiles: &[Profile], last_slug: &str, notice: Option<&str>) 
         None => String::new(),
     };
     page(
-        "Antigravity — pilih akun",
+        "Antigravity — akun",
         &format!(
-            r#"<h1>Pilih akun</h1>
-<div class="status">Klik akun untuk langsung masuk. Token tiap akun
-tersimpan oleh core di profilnya masing-masing.</div>
+            r#"<h1>Akun</h1>
+<div class="status">Klik akun untuk langsung pindah. Token tiap akun
+tersimpan oleh core di profilnya masing-masing; AgyHost tidak
+menyimpan refresh token.</div>
 {notice_html}
 <div class="profiles">{rows}</div>
+<div class="add-title">Tambah akun</div>
 <div class="add-row">
 <input id="agy-new-profile" type="text" maxlength="60"
        placeholder="Nama akun baru, mis. Akun kedua"
        onkeydown="if(event.key==='Enter')window.__agyHostPage.addProfile()">
 <button onclick="window.__agyHostPage.addProfile()">Tambah akun</button>
 </div>
-<div class="hint">Akun baru mulai dari nol: login sekali, lalu percakapan
-dan setting-nya terpisah dari Akun utama.</div>
+<div class="hint">Akun baru langsung masuk layar login core: login
+Google di Chrome yang terbuka, lalu kembali ke AgyHost dan klik
+Continue. Jangan tutup AgyHost selama login berlangsung.
+Sesudah itu akun ini tidak minta login ulang.</div>
 {PAGE_SCRIPT}"#
+        ),
+    )
+}
+
+/// Splash pindah akun: core lama dimatikan + ditunggu exit, core
+/// profil tujuan spawn, UI refresh otomatis (flow satu klik ala
+/// account manager, tanpa mengambil alih token).
+pub fn switching_html(name: &str, needs_login: bool) -> String {
+    let hint = if needs_login {
+        r#"<div class="hint">Profil ini belum login. Layar login core akan
+muncul: login Google di Chrome yang terbuka, lalu kembali ke
+AgyHost dan klik Continue. Jangan tutup AgyHost selama login
+berlangsung — callback login ditangani core yang sedang jalan.</div>"#
+    } else {
+        ""
+    };
+    page(
+        "Antigravity",
+        &format!(
+            r#"<h1>Antigravity</h1>
+<div class="status" id="agy-status">Pindah ke {}…</div>
+<div class="progress" id="agy-progress"><div id="agy-progress-bar"></div></div>
+<div class="dots"><span></span><span></span><span></span></div>
+{hint}"#,
+            html_escape(name)
         ),
     )
 }
@@ -304,21 +357,31 @@ pub fn set_progress_js(percent: f32, status: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::DEFAULT_NAME;
+    use crate::profile::{Profile, DEFAULT_NAME, DEFAULT_SLUG};
 
-    fn sample_profiles() -> Vec<Profile> {
+    fn sample_cards() -> Vec<AccountCard> {
         vec![
-            Profile {
-                slug: DEFAULT_SLUG.into(),
-                name: DEFAULT_NAME.into(),
-                created_at: 0,
-                last_used_at: 0,
+            AccountCard {
+                profile: Profile {
+                    slug: DEFAULT_SLUG.into(),
+                    name: DEFAULT_NAME.into(),
+                    created_at: 0,
+                    last_used_at: 0,
+                },
+                is_current: false,
+                is_last: false,
+                login: LoginStatus::LoggedIn,
             },
-            Profile {
-                slug: "akun-kedua".into(),
-                name: "Akun <Kedua>".into(),
-                created_at: 1,
-                last_used_at: 2,
+            AccountCard {
+                profile: Profile {
+                    slug: "akun-kedua".into(),
+                    name: "Akun <Kedua>".into(),
+                    created_at: 1,
+                    last_used_at: 2,
+                },
+                is_current: true,
+                is_last: true,
+                login: LoginStatus::NotLoggedIn,
             },
         ]
     }
@@ -353,12 +416,20 @@ mod tests {
 
     #[test]
     fn picker_lists_profiles_safely() {
-        let html = picker_html(&sample_profiles(), "akun-kedua", None);
+        let html = picker_html(&sample_cards(), None);
         assert!(html.contains("profile:select:default"));
         assert!(html.contains("profile:select:akun-kedua"));
         assert!(html.contains("Akun &lt;Kedua&gt;"));
         assert!(html.contains("profile:delete:"));
         assert!(html.contains("Tambah akun"));
+        // Kartu akun: badge aktif/terakhir + status login + tombol.
+        assert!(html.contains("Aktif"));
+        assert!(html.contains("Terakhir dipakai"));
+        assert!(html.contains("Sudah login"));
+        assert!(html.contains("Belum login"));
+        assert!(html.contains(">Masuk</button>"));
+        assert!(html.contains(">Switch</button>"));
+        assert!(html.contains("klik\nContinue") || html.contains("Continue"));
         // Default tidak punya tombol hapus: hanya satu tombol hapus.
         assert_eq!(html.matches("__agyHostPage.delProfile(").count(), 1);
         // Namespace anti-bentrok (bug LOQ v0.2.5): tidak ada deklarasi
@@ -370,6 +441,17 @@ mod tests {
         assert!(!html.contains("function addProfile("));
         assert!(!html.contains("onclick=\"ipc("));
         assert!(!html.contains("onclick=\"addProfile()\""));
+    }
+
+    #[test]
+    fn switching_splash_names_target_and_login_hint() {
+        let html = switching_html("Akun <Kedua>", true);
+        assert!(html.contains("Pindah ke Akun &lt;Kedua&gt;"));
+        assert!(html.contains("login Google di Chrome"));
+        assert!(html.contains("Continue"));
+        let html = switching_html("Akun utama", false);
+        assert!(html.contains("Pindah ke Akun utama"));
+        assert!(!html.contains("belum login"));
     }
 }
 

@@ -21,6 +21,13 @@
 //! RPC dan port HTTPS UI; host kini mengumpulkan semua kandidat port,
 //! mengklasifikasikannya (petunjuk log + probe), dan memilih port
 //! HTTPS untuk UI. Port HTTP hanya fallback terakhir.
+//!
+//! v0.2.9: account manager ala Antigravity-Manager secara UX tanpa
+//! mengambil alih token — kartu akun (Aktif/Terakhir dipakai/status
+//! login dari metadata file token core, isi token tidak pernah
+//! dibaca host), switch satu klik dari pemilih maupun submenu tray,
+//! splash "Pindah ke <nama>…", log auth diredaksi, dan URL yang
+//! diminta core (ANTIGRAVITY_OPEN_URL) dibuka di browser default.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -258,14 +265,57 @@ fn is_loopback_wrong_scheme(url: &str, allowed: &AllowedOrigin) -> bool {
 }
 
 fn open_external_checked(url: &str) {
+    // Log selalu diredaksi: URL auth membawa state/code di query.
+    let shown = core::redact_sensitive(url);
     if url.starts_with("https://") || url.starts_with("http://") {
-        host_log!("buka link eksternal di browser default: {url}");
+        host_log!("buka link eksternal di browser default: {shown}");
         if !win::open_external(url) {
-            host_log!("PERINGATAN: gagal membuka browser default untuk {url}");
+            host_log!("PERINGATAN: gagal membuka browser default untuk {shown}");
         }
     } else {
-        host_log!("link eksternal ditolak (skema bukan http/https): {url}");
+        host_log!("link eksternal ditolak (skema bukan http/https): {shown}");
     }
+}
+
+/// Home asli user (profil default) dari env.
+fn real_home() -> Option<PathBuf> {
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Kartu akun account manager dari state sekarang.
+fn account_cards(state: &HostState) -> Vec<profile::AccountCard> {
+    profile::account_cards(
+        &state.store,
+        &state.current.slug,
+        &state.data_dir,
+        real_home().as_deref(),
+    )
+}
+
+/// Sinkronkan submenu tray "Ganti akun" dengan daftar akun sekarang.
+fn sync_tray_accounts(state: &HostState) {
+    tray::set_accounts(
+        account_cards(state)
+            .iter()
+            .map(|card| tray::TrayAccount {
+                slug: card.profile.slug.clone(),
+                name: card.profile.name.clone(),
+                active: card.is_current,
+                logged_in: card.login == profile::LoginStatus::LoggedIn,
+            })
+            .collect(),
+    );
+}
+
+/// Status login profil tertentu (metadata token saja).
+fn login_status_of(state: &HostState, slug: &str) -> profile::LoginStatus {
+    profile::login_status(
+        profile::token_file_path(&state.data_dir, slug, real_home().as_deref()).as_deref(),
+    )
 }
 
 /// Decode persen-encoding sederhana untuk nama profil dari IPC splash.
@@ -514,13 +564,23 @@ fn main() {
     if args.list_profiles {
         win::attach_parent_console();
         println!("Profil AgyHost (data: {}):", data_dir.display());
-        for p in store.all_profiles() {
-            let marker = if p.slug == store.last_profile {
+        for card in profile::account_cards(
+            &store,
+            &store.last_profile,
+            &data_dir,
+            real_home().as_deref(),
+        ) {
+            let marker = if card.is_last {
                 " (terakhir dipakai)"
             } else {
                 ""
             };
-            println!("- {} [{}]{marker}", p.name, p.slug);
+            println!(
+                "- {} [{}] — {}{marker}",
+                card.profile.name,
+                card.profile.slug,
+                card.login.label()
+            );
         }
         return;
     }
@@ -653,7 +713,7 @@ fn main() {
     let initial_html = if state.core_path.is_none() {
         splash::provision_html(&state.tried_paths, &log_path_text)
     } else if show_picker_first {
-        splash::picker_html(&state.store.all_profiles(), &state.store.last_profile, None)
+        splash::picker_html(&account_cards(&state), None)
     } else {
         splash::splash_html()
     };
@@ -725,7 +785,10 @@ fn main() {
             {
                 true
             } else if is_loopback_wrong_scheme(&url, &allowed_nav) {
-                host_log!("navigasi loopback skema salah diblokir: {url}");
+                host_log!(
+                    "navigasi loopback skema salah diblokir: {}",
+                    core::redact_sensitive(&url)
+                );
                 false
             } else {
                 open_external_checked(&url);
@@ -736,7 +799,10 @@ fn main() {
             if is_loopback_core_url(&url, &allowed_new_window) {
                 NewWindowResponse::Allow
             } else if is_loopback_wrong_scheme(&url, &allowed_new_window) {
-                host_log!("window.open loopback skema salah diblokir: {url}");
+                host_log!(
+                    "window.open loopback skema salah diblokir: {}",
+                    core::redact_sensitive(&url)
+                );
                 NewWindowResponse::Deny
             } else {
                 open_external_checked(&url);
@@ -806,6 +872,7 @@ fn main() {
     if tray_icon.is_none() {
         host_log!("tray tidak tersedia; tutup jendela = keluar seperti biasa");
     }
+    sync_tray_accounts(&state);
 
     // Cek update di background saat splash/pemilih tampil; tidak
     // memblokir start core. Gagal (offline/rate limit) cuma log.
@@ -833,6 +900,32 @@ fn main() {
         });
     }
 
+    // Guard login: jangan membunuh core yang sedang menunggu login
+    // (callback localhost ditangani core itu) tanpa konfirmasi user.
+    fn confirm_leave_login(state: &HostState, target_slug: &str) -> bool {
+        if state.running.is_none() || state.current.slug == target_slug {
+            return true;
+        }
+        if login_status_of(state, &state.current.slug) != profile::LoginStatus::NotLoggedIn {
+            return true;
+        }
+        host_log!(
+            "switch dari profil {} yang belum login diminta; minta konfirmasi (callback login core bisa mati)",
+            state.current.slug
+        );
+        win::confirm_box(
+            "AgyHost — login belum selesai",
+            &format!(
+                "Profil \"{}\" belum selesai login.\n\n\
+                 Pindah akun sekarang akan mematikan core profil ini, \
+                 dan callback login di Chrome bisa gagal                  (localhost refused).\n\n\
+                 Selesaikan login dulu (login di Chrome, kembali ke \
+                 AgyHost, klik Continue), atau tetap pindah?",
+                state.current.name
+            ),
+        )
+    }
+
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
@@ -842,7 +935,15 @@ fn main() {
                 state.generation += 1;
                 let generation = state.generation;
                 if let Some(core_path) = state.core_path.clone() {
-                    let _ = webview.load_html(&splash::splash_html());
+                    // Splash pindah akun satu klik: nama tujuan +
+                    // petunjuk login bila profil tujuan belum login.
+                    let needs_login = login_status_of(&state, &state.current.slug)
+                        == profile::LoginStatus::NotLoggedIn;
+                    let _ = webview.load_html(&splash::switching_html(
+                        &state.current.name,
+                        needs_login,
+                    ));
+                    sync_tray_accounts(&state);
                     spawn_in_background(
                         proxy.clone(),
                         SpawnParams {
@@ -1001,18 +1102,35 @@ fn main() {
             }
             Event::UserEvent(UserEvent::SwitchAccount) => {
                 host_log!("ganti akun diminta (Ctrl+Shift+A / tombol)");
+                if !confirm_leave_login(&state, "") {
+                    host_log!("ganti akun dibatalkan user (login belum selesai)");
+                    return;
+                }
                 state.stop_core(&allowed);
                 state.generation += 1;
                 let _ = webview.load_html(&splash::picker_html(
-                    &state.store.all_profiles(),
-                    &state.store.last_profile,
+                    &account_cards(&state),
                     None,
                 ));
                 apply_update_banner!();
             }
             Event::UserEvent(UserEvent::SelectProfile(slug)) => match state.store.find(&slug) {
                 Some(profile) => {
-                    host_log!("profil dipilih: {} [{}]", profile.name, profile.slug);
+                    host_log!(
+                        "switch satu klik ke profil: {} [{}] (status login: {})",
+                        profile.name,
+                        profile.slug,
+                        login_status_of(&state, &profile.slug).label()
+                    );
+                    if slug == state.current.slug && state.running.is_some() {
+                        host_log!("profil tujuan sudah aktif dan core jalan; tidak restart");
+                        show_window!();
+                        return;
+                    }
+                    if !confirm_leave_login(&state, &slug) {
+                        host_log!("switch dibatalkan user (login belum selesai)");
+                        return;
+                    }
                     state.stop_core(&allowed);
                     state.current = profile;
                     state.store.mark_used(&slug);
@@ -1022,8 +1140,7 @@ fn main() {
                 None => {
                     host_log!("profil tidak ditemukan: {slug}");
                     let _ = webview.load_html(&splash::picker_html(
-                        &state.store.all_profiles(),
-                        &state.store.last_profile,
+                        &account_cards(&state),
                         Some(&format!("Profil \"{slug}\" tidak ditemukan.")),
                     ));
                 }
@@ -1035,6 +1152,15 @@ fn main() {
                         let _ = std::fs::create_dir_all(&home);
                     }
                     state.save_store();
+                    if !confirm_leave_login(&state, &profile.slug) {
+                        host_log!("tambah akun dibuat tapi switch dibatalkan user");
+                        sync_tray_accounts(&state);
+                        let _ = webview.load_html(&splash::picker_html(
+                            &account_cards(&state),
+                            Some("Akun baru sudah dibuat. Klik akunnya untuk masuk dan login."),
+                        ));
+                        return;
+                    }
                     state.stop_core(&allowed);
                     state.current = profile;
                     state.store.mark_used(&state.current.slug.clone());
@@ -1044,8 +1170,7 @@ fn main() {
                 Err(message) => {
                     host_log!("tambah profil gagal: {message}");
                     let _ = webview.load_html(&splash::picker_html(
-                        &state.store.all_profiles(),
-                        &state.store.last_profile,
+                        &account_cards(&state),
                         Some(&message),
                     ));
                 }
@@ -1056,11 +1181,11 @@ fn main() {
                     Ok(removed) => {
                         host_log!("menghapus profil {} [{}]", removed.name, removed.slug);
                         state.save_store();
+                        sync_tray_accounts(&state);
                         match profile::delete_profile_dir(&state.data_dir, &slug) {
                             Ok(()) => {
                                 let _ = webview.load_html(&splash::picker_html(
-                                    &state.store.all_profiles(),
-                                    &state.store.last_profile,
+                                    &account_cards(&state),
                                     Some(&format!(
                                         "Profil \"{}\" sudah dihapus beserta token+datanya.",
                                         removed.name
@@ -1070,8 +1195,7 @@ fn main() {
                             Err(message) => {
                                 host_log!("hapus folder profil gagal: {message}");
                                 let _ = webview.load_html(&splash::picker_html(
-                                    &state.store.all_profiles(),
-                                    &state.store.last_profile,
+                                    &account_cards(&state),
                                     Some(&message),
                                 ));
                             }
@@ -1079,8 +1203,7 @@ fn main() {
                     }
                     Err(message) => {
                         let _ = webview.load_html(&splash::picker_html(
-                            &state.store.all_profiles(),
-                            &state.store.last_profile,
+                            &account_cards(&state),
                             Some(&message),
                         ));
                     }
@@ -1331,14 +1454,22 @@ fn main() {
                 tray::TrayAction::Show => {
                     show_window!();
                 }
+                tray::TrayAction::SwitchTo(slug) => {
+                    show_window!();
+                    host_log!("switch satu klik dari submenu tray ke profil {slug}");
+                    let _ = proxy.send_event(UserEvent::SelectProfile(slug));
+                }
                 tray::TrayAction::SwitchAccount => {
                     show_window!();
-                    host_log!("ganti akun dari tray");
+                    host_log!("kelola akun dari tray");
+                    if !confirm_leave_login(&state, "") {
+                        host_log!("kelola akun dibatalkan user (login belum selesai)");
+                        return;
+                    }
                     state.stop_core(&allowed);
                     state.generation += 1;
                     let _ = webview.load_html(&splash::picker_html(
-                        &state.store.all_profiles(),
-                        &state.store.last_profile,
+                        &account_cards(&state),
                         None,
                     ));
                     apply_update_banner!();

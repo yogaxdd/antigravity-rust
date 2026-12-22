@@ -1,5 +1,49 @@
 # Changelog AgyHost
 
+## v0.2.9 — 22 Des 2026
+
+- **Account manager satu klik ala Antigravity-Manager secara UX,
+  tanpa mengambil alih token** (Yoga membandingkan flow
+  lbjlaq/Antigravity-Manager: simpan banyak token, klik akun, app
+  di-refresh). Pemilih akun jadi account manager: kartu tiap akun
+  (nama, badge **Aktif**/**Terakhir dipakai**, status **Sudah
+  login**/**Belum login**, tombol **Masuk**/**Switch**, hapus untuk
+  profil tambahan) + tombol **Tambah akun** yang jelas. Status
+  login dideteksi HANYA dari metadata file token core
+  (`.gemini/jetski-standalone-oauth-token`: keberadaan + ukuran);
+  isi token tidak pernah dibaca/di-parse/dicatat host.
+- Klik akun = switch satu klik: core lama dimatikan + ditunggu
+  exit, splash **"Pindah ke <nama>…"** (plus petunjuk login bila
+  profil tujuan belum login), core profil tujuan spawn, UI refresh
+  otomatis. Akun yang sudah login tidak minta login ulang;
+  onboarding hanya profil baru. Klik akun yang sudah aktif dan
+  core-nya jalan tidak me-restart apa pun.
+- Tray: submenu **Ganti akun** berisi daftar akun (nama + status
+  login, akun aktif tercentang); klik akun langsung switch tanpa
+  membuka pemilih, **Kelola akun…** membuka account manager.
+  Daftar tray disinkronkan tiap profil/akun berubah.
+- Tambah akun flow rapi: nama → profil dibuat → langsung layar
+  login core; sesudah login dan kembali ke account manager, status
+  akun berubah **Sudah login**. `--list-profiles` juga mencetak
+  status login.
+- **OAuth callback diperkeras**: callback `localhost/auth/callback`
+  adalah listener core yang sedang jalan (host resmi Electron hanya
+  membuka URL dari core). Host sekarang menangani baris
+  `ANTIGRAVITY_OPEN_URL: <url>` di stdout core (pola host resmi)
+  dengan membuka browser default, meminta konfirmasi sebelum
+  mematikan core profil yang belum login (pindah akun/tutup pemilih
+  selama login bisa membuat callback `ERR_CONNECTION_REFUSED`),
+  dan menampilkan petunjuk "login di Chrome, lalu kembali dan klik
+  Continue" di account manager + splash profil baru.
+- **Redaksi log auth**: baris output core dan URL eksternal yang
+  dicatat ke log host kini diredaksi — query string URL dibuang dan
+  nilai `state`/`code`/`access_token`/`refresh_token`/`csrf_token`
+  diganti `<redacted>`. Sebelumnya baris core dicatat mentah.
+- Beda dari Antigravity-Manager didokumentasikan di README: token
+  tetap milik core per profil, host tidak menyimpan refresh token
+  dan tidak menyuntikkan kredensial; tidak ada dashboard
+  kuota/rotasi otomatis karena itu butuh memegang token.
+
 ## v0.2.8 — 22 Des 2026
 
 - **Fix isolasi profil: akun kedua masih nyangkut akun pertama**

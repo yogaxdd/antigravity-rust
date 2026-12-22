@@ -31,6 +31,90 @@ impl Profile {
     }
 }
 
+/// Status login profil untuk account manager, dideteksi HANYA dari
+/// metadata file token core (keberadaan + ukuran). Isi token tidak
+/// pernah dibaca/di-parse/dicatat host — token tetap milik core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginStatus {
+    /// File token ada dan tidak kosong: core pernah login di profil ini.
+    LoggedIn,
+    /// File token tidak ada/kosong: profil baru, akan muncul layar login.
+    NotLoggedIn,
+    /// Metadata tidak bisa dibaca (izin/path aneh): jangan mengklaim.
+    Unknown,
+}
+
+impl LoginStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            LoginStatus::LoggedIn => "Sudah login",
+            LoginStatus::NotLoggedIn => "Belum login",
+            LoginStatus::Unknown => "Status login tidak diketahui",
+        }
+    }
+}
+
+/// Path file token core untuk profil. Default = home asli user
+/// (`<home>/.gemini/jetski-standalone-oauth-token`, sama seperti app
+/// resmi); tambahan = home profilnya. None bila home asli tidak
+/// diketahui (default tanpa USERPROFILE/HOME).
+pub fn token_file_path(data_dir: &Path, slug: &str, real_home: Option<&Path>) -> Option<PathBuf> {
+    let home = match profile_home(data_dir, slug) {
+        Some(home) => home,
+        None => real_home?.to_path_buf(),
+    };
+    Some(home.join(".gemini").join("jetski-standalone-oauth-token"))
+}
+
+/// Status login dari metadata file token saja (exists + len > 0).
+/// SENGAJA tidak membuka file: isi token bukan urusan host.
+pub fn login_status(token_path: Option<&Path>) -> LoginStatus {
+    let Some(path) = token_path else {
+        return LoginStatus::Unknown;
+    };
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => LoginStatus::LoggedIn,
+        Ok(_) => LoginStatus::NotLoggedIn,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => LoginStatus::NotLoggedIn,
+        Err(_) => LoginStatus::Unknown,
+    }
+}
+
+/// Satu kartu akun untuk pemilih/tray account manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountCard {
+    pub profile: Profile,
+    /// Profil yang sedang aktif/dipilih host sekarang.
+    pub is_current: bool,
+    /// Profil terakhir dipakai (dari profiles.json).
+    pub is_last: bool,
+    pub login: LoginStatus,
+}
+
+/// Daftar kartu akun: default pertama, lalu tambahan urut nama,
+/// lengkap status aktif/terakhir/login (metadata token saja).
+pub fn account_cards(
+    store: &ProfileStore,
+    current_slug: &str,
+    data_dir: &Path,
+    real_home: Option<&Path>,
+) -> Vec<AccountCard> {
+    store
+        .all_profiles()
+        .into_iter()
+        .map(|profile| {
+            let login =
+                login_status(token_file_path(data_dir, &profile.slug, real_home).as_deref());
+            AccountCard {
+                is_current: profile.slug == current_slug,
+                is_last: profile.slug == store.last_profile,
+                profile,
+                login,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileStore {
     /// Profil tambahan saja; default selalu implisit, tidak disimpan.
@@ -535,6 +619,70 @@ mod tests {
         // Base custom dari --app-data-dir tetap diisolasi per profil.
         assert_eq!(app_data_dir_for("custom", "akun-2"), "custom-akun-2");
         assert_eq!(app_data_dir_for("custom", DEFAULT_SLUG), "custom");
+    }
+
+    #[test]
+    fn login_status_from_metadata_only() {
+        let base = std::env::temp_dir().join(format!(
+            "agyhost-test-{}-{}",
+            std::process::id(),
+            now_epoch()
+        ));
+        let data = base.join("data");
+        let real_home = base.join("real-home");
+        // Belum ada file token: belum login (profil baru + default).
+        assert_eq!(
+            login_status(token_file_path(&data, "akun-kedua", Some(&real_home)).as_deref()),
+            LoginStatus::NotLoggedIn
+        );
+        assert_eq!(
+            login_status(token_file_path(&data, DEFAULT_SLUG, Some(&real_home)).as_deref()),
+            LoginStatus::NotLoggedIn
+        );
+        // Home asli tidak diketahui: jangan mengklaim status default.
+        assert_eq!(
+            login_status(token_file_path(&data, DEFAULT_SLUG, None).as_deref()),
+            LoginStatus::Unknown
+        );
+        // File token ada + tidak kosong: sudah login. Isinya tidak
+        // dibaca host; test cukup menulis byte dummy.
+        let token = token_file_path(&data, "akun-kedua", Some(&real_home)).unwrap();
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        std::fs::write(&token, b"dummy").unwrap();
+        assert_eq!(login_status(Some(&token)), LoginStatus::LoggedIn);
+        // File kosong dianggap belum login.
+        std::fs::write(&token, b"").unwrap();
+        assert_eq!(login_status(Some(&token)), LoginStatus::NotLoggedIn);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn account_cards_carry_status() {
+        let base = std::env::temp_dir().join(format!(
+            "agyhost-cards-{}-{}",
+            std::process::id(),
+            now_epoch()
+        ));
+        let data = base.join("data");
+        let real_home = base.join("real-home");
+        let mut store = ProfileStore::default();
+        let p = store.add("Akun Kedua").unwrap();
+        store.mark_used(&p.slug);
+        // Token profil kedua ada; default tidak.
+        let token = token_file_path(&data, &p.slug, Some(&real_home)).unwrap();
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        std::fs::write(&token, b"dummy").unwrap();
+
+        let cards = account_cards(&store, &p.slug, &data, Some(&real_home));
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].profile.slug, DEFAULT_SLUG);
+        assert_eq!(cards[0].login, LoginStatus::NotLoggedIn);
+        assert!(!cards[0].is_current && !cards[0].is_last);
+        assert_eq!(cards[1].profile.slug, p.slug);
+        assert_eq!(cards[1].login, LoginStatus::LoggedIn);
+        assert!(cards[1].is_current && cards[1].is_last);
+        assert_eq!(cards[1].login.label(), "Sudah login");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

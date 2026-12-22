@@ -442,6 +442,91 @@ fn merge_candidate(list: &mut Vec<ClassifiedCandidate>, new: PortCandidate) -> b
     true
 }
 
+/// Redaksi baris log core sebelum ditulis ke log host: query string
+/// URL dibuang (URL auth Google + callback localhost membawa
+/// state/code), dan nilai kunci sensitif (state/code/token/csrf)
+/// diganti `<redacted>`. Host tidak pernah mencatat state/code/token.
+pub fn redact_sensitive(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    // 1) Query string URL: https://host/path?<redacted>
+    while let Some(q) = rest.find('?') {
+        // Hanya anggap query bila sebelum '?' ada "://" di token yang sama.
+        let before = &rest[..q];
+        let token_start = before
+            .rfind(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        if before[token_start..].contains("://") {
+            out.push_str(&rest[..=q]);
+            out.push_str("<redacted>");
+            let after = &rest[q + 1..];
+            let end = after
+                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+                .unwrap_or(after.len());
+            rest = &after[end..];
+        } else {
+            out.push_str(&rest[..=q]);
+            rest = &rest[q + 1..];
+        }
+    }
+    out.push_str(rest);
+    // 2) Pasangan kunci sensitif di luar URL.
+    for key in [
+        "state=",
+        "code=",
+        "access_token=",
+        "refresh_token=",
+        "id_token=",
+        "csrf_token=",
+        "csrf=",
+        "token=",
+    ] {
+        let mut result = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(pos) = rest.find(key) {
+            // Hindari mencocokkan di tengah kata lain (mis. "encode=").
+            let boundary = pos == 0
+                || !rest[..pos]
+                    .chars()
+                    .last()
+                    .map(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .unwrap_or(false);
+            result.push_str(&rest[..pos + key.len()]);
+            let after = &rest[pos + key.len()..];
+            if boundary && !after.starts_with("<redacted>") {
+                let end = after
+                    .find(|c: char| {
+                        c.is_whitespace() || c == '&' || c == '"' || c == '\'' || c == ','
+                    })
+                    .unwrap_or(after.len());
+                if end > 0 {
+                    result.push_str("<redacted>");
+                    rest = &after[end..];
+                    continue;
+                }
+            }
+            rest = after;
+        }
+        result.push_str(rest);
+        out = result;
+    }
+    out
+}
+
+/// URL yang diminta core untuk dibuka host, pola resmi host Electron
+/// (`ANTIGRAVITY_OPEN_URL: <url>` di stdout core, mis. sign-in).
+/// Hanya http/https yang diterima; sisanya ditolak.
+pub fn extract_open_url(line: &str) -> Option<String> {
+    let rest = line.split("ANTIGRAVITY_OPEN_URL:").nth(1)?.trim_start();
+    let url = rest.split_whitespace().next()?;
+    if url.starts_with("https://") || url.starts_with("http://") {
+        Some(url.to_string())
+    } else {
+        None
+    }
+}
+
 fn spawn_output_reader<R: Read + Send + 'static>(
     stream: R,
     label: &'static str,
@@ -455,7 +540,21 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                     for candidate in extract_port_candidates(&line, label) {
                         let _ = port_tx.send(candidate);
                     }
-                    crate::log::line(&format!("[core {label}] {line}"));
+                    // Core minta host membuka URL (mis. sign-in Google):
+                    // buka di browser default seperti host Electron
+                    // resmi. Callback localhost-nya urusan core yang
+                    // sedang jalan — host tidak membunuh core selama
+                    // login berlangsung.
+                    if let Some(url) = extract_open_url(&line) {
+                        host_log!(
+                            "core meminta buka URL di browser default: {}",
+                            redact_sensitive(&url)
+                        );
+                        if !win::open_external(&url) {
+                            host_log!("PERINGATAN: gagal membuka browser default untuk URL core");
+                        }
+                    }
+                    crate::log::line(&format!("[core {label}] {}", redact_sensitive(&line)));
                 }
                 Err(_) => break,
             }
@@ -891,6 +990,44 @@ fn wait_tcp_ready(port: u16, timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_auth_log_lines() {
+        // URL auth Google: query (state/code_challenge/...) dibuang.
+        let line = "open https://accounts.google.com/o/oauth2/auth?client_id=x&state=RAHASIA&code_challenge=abc now";
+        let redacted = redact_sensitive(line);
+        assert!(!redacted.contains("RAHASIA"), "{redacted}");
+        assert!(!redacted.contains("code_challenge"), "{redacted}");
+        assert!(redacted.contains("https://accounts.google.com/o/oauth2/auth?<redacted>"));
+        // Callback localhost: state/code tidak boleh masuk log host.
+        let line = "GET http://localhost:38871/auth/callback?state=RAHASIA&code=RAHASIA2 HTTP/1.1";
+        let redacted = redact_sensitive(line);
+        assert!(!redacted.contains("RAHASIA"), "{redacted}");
+        // Pasangan kunci sensitif di luar URL.
+        let redacted = redact_sensitive("auth done access_token=RAHASIA refresh_token=RAHASIA2 ok");
+        assert!(!redacted.contains("RAHASIA"), "{redacted}");
+        assert!(redacted.contains("access_token=<redacted>"));
+        // Baris biasa tidak berubah; "encode=" bukan "code=".
+        assert_eq!(
+            redact_sensitive("listening on random port at 45157 for HTTPS"),
+            "listening on random port at 45157 for HTTPS"
+        );
+        assert_eq!(redact_sensitive("encode=utf8"), "encode=utf8");
+    }
+
+    #[test]
+    fn extract_open_url_official_pattern() {
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: https://accounts.google.com/o/oauth2/auth?x=1")
+                .as_deref(),
+            Some("https://accounts.google.com/o/oauth2/auth?x=1")
+        );
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: file:///etc/passwd"),
+            None
+        );
+        assert_eq!(extract_open_url("baris biasa"), None);
+    }
 
     #[test]
     fn extract_port_from_url() {

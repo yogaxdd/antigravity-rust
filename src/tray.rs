@@ -3,7 +3,9 @@
 //!
 //! Ikon tray = ikon exe sendiri. Klik kiri/double-click = tampilkan
 //! jendela. Klik kanan = menu Bahasa Indonesia: Buka Antigravity,
-//! Ganti akun, Buka folder data profil, Cek update, Pasang perintah
+//! submenu Ganti akun (daftar akun, klik = switch satu klik tanpa
+//! membuka pemilih; "Kelola akun…" membuka account manager),
+//! Buka folder data profil, Cek update, Pasang perintah
 //! `antigravity`, Buka log host, DevTools, centang "Tutup ke tray", Keluar.
 //!
 //! Semua aksi diteruskan ke event loop utama lewat callback; modul
@@ -14,10 +16,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAction {
     Show,
+    /// Buka account manager (pemilih akun).
     SwitchAccount,
+    /// Switch langsung ke akun ini (slug) dari submenu tray.
+    SwitchTo(String),
     OpenProfileData,
     CheckUpdate,
     InstallCli,
@@ -33,6 +38,62 @@ type Callback = Box<dyn Fn(TrayAction) + Send + Sync>;
 static CALLBACK: OnceLock<Mutex<Option<Callback>>> = OnceLock::new();
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static INTEGRATED_TITLEBAR: AtomicBool = AtomicBool::new(true);
+static ACCOUNTS: OnceLock<Mutex<Vec<TrayAccount>>> = OnceLock::new();
+
+/// Satu akun di submenu tray "Ganti akun".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayAccount {
+    pub slug: String,
+    pub name: String,
+    pub active: bool,
+    pub logged_in: bool,
+}
+
+/// Perbarui daftar akun submenu tray (dipanggil tiap profil/akun
+/// berubah). Token tidak pernah ikut: hanya nama + status login.
+pub fn set_accounts(accounts: Vec<TrayAccount>) {
+    let slot = ACCOUNTS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = accounts;
+    }
+}
+
+pub fn accounts() -> Vec<TrayAccount> {
+    ACCOUNTS
+        .get()
+        .and_then(|slot| slot.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
+
+/// ID menu item akun ke-i di submenu (jauh dari ID menu utama).
+pub const ID_ACCOUNT_BASE: usize = 2000;
+
+/// Model submenu akun: (id, label, tercentang aktif). Murni, bisa
+/// di-unit-test tanpa Win32.
+pub fn account_menu_items(accounts: &[TrayAccount]) -> Vec<(usize, String, bool)> {
+    accounts
+        .iter()
+        .enumerate()
+        .map(|(i, account)| {
+            let status = if account.logged_in {
+                "Sudah login"
+            } else {
+                "Belum login"
+            };
+            (
+                ID_ACCOUNT_BASE + i,
+                format!("{} ({status})", account.name),
+                account.active,
+            )
+        })
+        .collect()
+}
+
+/// Slug akun dari ID menu submenu; None bila ID bukan item akun.
+pub fn account_slug_for_id(accounts: &[TrayAccount], id: usize) -> Option<String> {
+    let index = id.checked_sub(ID_ACCOUNT_BASE)?;
+    accounts.get(index).map(|a| a.slug.clone())
+}
 
 fn emit(action: TrayAction) {
     if let Some(slot) = CALLBACK.get() {
@@ -109,7 +170,10 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use super::{close_to_tray, emit, integrated_titlebar, Tray, TrayAction};
+    use super::{
+        account_menu_items, account_slug_for_id, accounts, close_to_tray, emit,
+        integrated_titlebar, Tray, TrayAction,
+    };
     use crate::host_log;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -119,7 +183,7 @@ mod imp {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
         GetCursorPos, LoadIconW, LoadImageW, PostMessageW, RegisterClassW, SetForegroundWindow,
-        TrackPopupMenu, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, MF_CHECKED,
+        TrackPopupMenu, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, MF_CHECKED, MF_POPUP,
         MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP,
         WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
         WM_RBUTTONUP, WNDCLASSW,
@@ -177,34 +241,53 @@ mod imp {
         if menu.is_null() {
             return;
         }
-        let items: [(usize, &str, bool); 10] = [
-            (ID_SHOW, "Buka Antigravity", false),
-            (ID_SWITCH, "Ganti akun", false),
-            (ID_PROFILE_DATA, "Buka folder data profil", false),
-            (ID_CHECK_UPDATE, "Cek update", false),
-            (ID_INSTALL_CLI, "Pasang perintah antigravity", false),
-            (ID_HOST_LOG, "Buka log host", false),
-            (ID_DEVTOOLS, "DevTools", false),
-            (ID_TOGGLE_CLOSE, "Tutup ke tray", close_to_tray()),
-            (
-                ID_TOGGLE_TITLEBAR,
-                "Title bar terpadu",
-                integrated_titlebar(),
-            ),
-            (ID_QUIT, "Keluar", false),
-        ];
-        for (index, (id, label, checked)) in items.iter().enumerate() {
-            if index == 7 {
-                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            }
-            let flags = if *checked {
+        let append = |menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
+                      id: usize,
+                      label: &str,
+                      checked: bool| {
+            let flags = if checked {
                 MF_STRING | MF_CHECKED
             } else {
                 MF_STRING
             };
             let label_w = wide(label);
-            AppendMenuW(menu, flags, *id, label_w.as_ptr());
+            AppendMenuW(menu, flags, id, label_w.as_ptr());
+        };
+        append(menu, ID_SHOW, "Buka Antigravity", false);
+        // Submenu Ganti akun: klik akun = switch satu klik langsung,
+        // tanpa membuka pemilih. "Kelola akun…" membuka account
+        // manager (tambah/hapus/status lengkap).
+        let submenu = CreatePopupMenu();
+        if !submenu.is_null() {
+            for (id, label, active) in account_menu_items(&accounts()) {
+                append(submenu, id, &label, active);
+            }
+            AppendMenuW(submenu, MF_SEPARATOR, 0, std::ptr::null());
+            append(submenu, ID_SWITCH, "Kelola akun\u{2026}", false);
+            let label_w = wide("Ganti akun");
+            AppendMenuW(
+                menu,
+                MF_STRING | MF_POPUP,
+                submenu as usize,
+                label_w.as_ptr(),
+            );
+        } else {
+            append(menu, ID_SWITCH, "Ganti akun", false);
         }
+        append(menu, ID_PROFILE_DATA, "Buka folder data profil", false);
+        append(menu, ID_CHECK_UPDATE, "Cek update", false);
+        append(menu, ID_INSTALL_CLI, "Pasang perintah antigravity", false);
+        append(menu, ID_HOST_LOG, "Buka log host", false);
+        append(menu, ID_DEVTOOLS, "DevTools", false);
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        append(menu, ID_TOGGLE_CLOSE, "Tutup ke tray", close_to_tray());
+        append(
+            menu,
+            ID_TOGGLE_TITLEBAR,
+            "Title bar terpadu",
+            integrated_titlebar(),
+        );
+        append(menu, ID_QUIT, "Keluar", false);
         let mut point = POINT { x: 0, y: 0 };
         GetCursorPos(&mut point);
         // Wajib supaya menu tertutup saat klik di luar.
@@ -251,7 +334,7 @@ mod imp {
                     ID_TOGGLE_CLOSE => Some(TrayAction::ToggleCloseToTray),
                     ID_TOGGLE_TITLEBAR => Some(TrayAction::ToggleIntegratedTitlebar),
                     ID_QUIT => Some(TrayAction::Quit),
-                    _ => None,
+                    _ => account_slug_for_id(&accounts(), id).map(TrayAction::SwitchTo),
                 };
                 if let Some(action) = action {
                     emit(action);
@@ -322,5 +405,47 @@ mod imp {
             Shell_NotifyIconW(NIM_DELETE, &data);
             DestroyWindow(hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_accounts() -> Vec<TrayAccount> {
+        vec![
+            TrayAccount {
+                slug: "default".into(),
+                name: "Akun utama".into(),
+                active: false,
+                logged_in: true,
+            },
+            TrayAccount {
+                slug: "akun-kedua".into(),
+                name: "Akun Kedua".into(),
+                active: true,
+                logged_in: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn account_submenu_items() {
+        let items = account_menu_items(&sample_accounts());
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].0, ID_ACCOUNT_BASE);
+        assert_eq!(items[0].1, "Akun utama (Sudah login)");
+        assert!(!items[0].2);
+        assert_eq!(items[1].1, "Akun Kedua (Belum login)");
+        assert!(items[1].2, "akun aktif tercentang");
+        assert_eq!(
+            account_slug_for_id(&sample_accounts(), ID_ACCOUNT_BASE + 1).as_deref(),
+            Some("akun-kedua")
+        );
+        assert_eq!(account_slug_for_id(&sample_accounts(), 1001), None);
+        assert_eq!(
+            account_slug_for_id(&sample_accounts(), ID_ACCOUNT_BASE + 99),
+            None
+        );
     }
 }

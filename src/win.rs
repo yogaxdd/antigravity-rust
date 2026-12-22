@@ -214,6 +214,30 @@ pub fn message_box_info(title: &str, message: &str) {
     println!("[{title}] {message}");
 }
 
+/// Dialog konfirmasi Ya/Tidak. true = user memilih Ya.
+#[cfg(windows)]
+pub fn confirm_box(title: &str, message: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_ICONWARNING, MB_YESNO,
+    };
+    let title_w = wide(title);
+    let message_w = wide(message);
+    let result = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_YESNO | MB_ICONWARNING,
+        )
+    };
+    result == IDYES
+}
+
+#[cfg(not(windows))]
+pub fn confirm_box(_title: &str, _message: &str) -> bool {
+    true
+}
+
 /// Tempel ke konsol parent (terminal yang menjalankan exe) supaya
 /// output CLI seperti --list-profiles/--help terlihat meski binary GUI.
 /// Gagal (dijalankan dari Explorer) = diam saja.

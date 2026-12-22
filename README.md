@@ -21,7 +21,7 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.7** (fix pemilih akun tidak bisa diklik: script halaman inline di-namespace `window.__agyHostPage`, tidak lagi bentrok `ipc` dengan shim/wry; v0.2.6 title bar terpadu frameless sebaris menu bar UI core; v0.2.5 logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
+Status: **v0.2.9** (account manager satu klik ala Antigravity-Manager secara UX tanpa mengambil alih token: kartu akun + status login metadata, submenu tray Ganti akun, splash pindah akun, log auth diredaksi; v0.2.8 fix isolasi profil; v0.2.7 fix pemilih akun tidak bisa diklik: script halaman inline di-namespace `window.__agyHostPage`, tidak lagi bentrok `ipc` dengan shim/wry; v0.2.6 title bar terpadu frameless sebaris menu bar UI core; v0.2.5 logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
 port HTTPS UI core, bukan port HTTP RPC; v0.2.1: self-update dari
 GitHub Releases + system tray + perintah `antigravity` dari cmd;
 v0.2: fast switch account + auto-provision core).
@@ -146,13 +146,42 @@ data/token yang sama.
 - Akun baru **mulai dari nol**: login sekali di profil itu, sesudahnya
   token tersimpan oleh core di home profilnya, jadi pindah akun tidak
   perlu login ulang. Percakapan dan setting tiap profil terpisah.
-- Cara ganti: bila ada lebih dari satu profil, splash menampilkan
-  pemilih akun saat start (profil terakhir ditandai). Di dalam UI
-  core, tekan **Ctrl+Shift+A** — core dimatikan bersih, pemilih
-  tampil, klik akun = spawn ulang dengan port+csrf baru, tanpa
-  restart exe. Tambah akun dari pemilih (isi nama, Enter); hapus akun
-  tambahan dari pemilih dengan konfirmasi (menghapus token+data
-  profil itu permanen; Akun utama tidak bisa dihapus).
+- Cara ganti (v0.2.9, flow account manager satu klik): bila ada
+  lebih dari satu profil, splash menampilkan **account manager**
+  saat start — kartu tiap akun dengan badge **Aktif**/**Terakhir
+  dipakai**, status **Sudah login**/**Belum login** (dideteksi hanya
+  dari keberadaan+ukuran file token core; isi token tidak pernah
+  dibaca host), dan tombol **Masuk**/**Switch**. Klik akun = core
+  lama dimatikan + ditunggu exit, splash "Pindah ke <nama>…", core
+  profil tujuan spawn, UI refresh otomatis, tanpa restart exe dan
+  tanpa login ulang untuk akun yang sudah login. Di dalam UI core
+  tekan **Ctrl+Shift+A** untuk membuka account manager, atau klik
+  kanan tray → submenu **Ganti akun** → klik akun tujuan untuk
+  switch langsung tanpa membuka pemilih (**Kelola akun…** membuka
+  account manager). Tambah akun dari account manager (isi nama,
+  Enter) langsung masuk layar login core; hapus akun tambahan
+  dengan konfirmasi (menghapus token+data profil itu permanen;
+  Akun utama tidak bisa dihapus).
+- **Beda dari Antigravity-Manager** (lbjlaq): Manager OAuth sendiri,
+  menyimpan refresh token semua akun, lalu switch dengan menyuntikkan
+  kredensial ke client resmi + restart app resminya. AgyHost meniru
+  UX-nya saja (daftar akun, satu klik, app refresh): token tetap
+  milik core per profil, host tidak menyimpan refresh token, tidak
+  membaca isi token, dan tidak menyuntikkan kredensial ke mana pun.
+  Konsekuensinya tidak ada dashboard kuota/rotasi otomatis — itu
+  butuh memegang token.
+- **Login akun baru & callback localhost**: login Google dibuka di
+  Chrome/browser default (normal, sama seperti app resmi), Google
+  mengembalikan ke `localhost:<port>/auth/callback` milik **core
+  yang sedang jalan**. Bila Chrome menampilkan
+  `ERR_CONNECTION_REFUSED` di callback tapi AgyHost sudah sampai
+  onboarding, klik **Continue** di AgyHost — loginnya sudah diterima
+  core. Jangan tutup/pindah akun selama login berlangsung: AgyHost
+  meminta konfirmasi sebelum mematikan core profil yang belum login.
+  URL yang diminta core dibuka host (`ANTIGRAVITY_OPEN_URL:` di
+  stdout core, pola host resmi) dibuka di browser default, dan
+  baris log auth selalu diredaksi (query/state/code tidak masuk
+  log host).
 - CLI: `--profile <slug>` langsung start profil tertentu,
   `--list-profiles` mencetak daftar profil.
 
@@ -185,8 +214,9 @@ Google (sesudahnya AgyHost otomatis memakai core baru).
 ## System tray (v0.2.1)
 
 Ikon AgyHost di system tray Windows. Klik kiri/double-click =
-tampilkan jendela. Klik kanan = menu: **Buka Antigravity**, **Ganti
-akun** (sama seperti Ctrl+Shift+A), **Buka folder data profil**
+tampilkan jendela. Klik kanan = menu: **Buka Antigravity**, submenu
+**Ganti akun** (daftar akun + status login, klik = switch satu klik;
+**Kelola akun…** membuka account manager), **Buka folder data profil**
 (folder `.gemini` profil aktif di Explorer), **Cek update**, **Pasang
 perintah antigravity**, **Buka log host**, **DevTools**, centang
 **Tutup ke tray**, centang **Title bar terpadu**, **Keluar**.
