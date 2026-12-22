@@ -5,7 +5,7 @@
 
 use crate::profile::{Profile, DEFAULT_SLUG};
 
-pub const HOST_VERSION: &str = "0.2.0";
+pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn html_escape(raw: &str) -> String {
     raw.replace('&', "&amp;")
@@ -358,5 +358,93 @@ mod tests {
         assert!(html.contains("Tambah akun"));
         // Default tidak punya tombol hapus: hanya satu delProfile.
         assert_eq!(html.matches("delProfile(").count(), 2); // definisi + 1 tombol
+    }
+}
+
+fn js_escape(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+/// JS banner update (kanan bawah, gaya splash). Dibuat dinamis supaya
+/// bisa tampil di splash, pemilih profil, maupun di atas UI core.
+/// Tombol: Update sekarang (ipc update:now), Nanti (update:dismiss).
+pub fn show_update_banner_js(version: &str) -> String {
+    format!(
+        r#"(function(){{
+  var old=document.getElementById('agy-update-banner');
+  if(old){{old.style.display='block';return;}}
+  var d=document.createElement('div');
+  d.id='agy-update-banner';
+  d.style.cssText='position:fixed;right:18px;bottom:18px;z-index:2147483647;'
+    +'background:#1b1b1b;color:#e8eaed;border:1px solid #444;border-radius:14px;'
+    +'padding:14px 16px;font-family:"Segoe UI",system-ui,sans-serif;font-size:13.5px;'
+    +'box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:340px;text-align:left';
+  d.innerHTML='<div id="agy-update-text" style="margin-bottom:10px;line-height:1.45">'
+    +'AgyHost v{version} tersedia.</div>'
+    +'<button id="agy-update-now" style="background:#8ab4f8;color:#101010;border:0;'
+    +'border-radius:999px;padding:7px 16px;font-weight:600;cursor:pointer;margin-right:8px">'
+    +'Update sekarang</button>'
+    +'<button id="agy-update-later" style="background:#2a2a2a;color:#e8eaed;'
+    +'border:1px solid #444;border-radius:999px;padding:7px 16px;cursor:pointer">Nanti</button>';
+  document.body.appendChild(d);
+  function ipc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
+  document.getElementById('agy-update-now').onclick=function(){{
+    this.disabled=true;this.textContent='Mengunduh…';
+    document.getElementById('agy-update-later').style.display='none';
+    ipc('update:now');
+  }};
+  document.getElementById('agy-update-later').onclick=function(){{
+    d.style.display='none';ipc('update:dismiss');
+  }};
+}})();"#,
+        version = js_escape(version)
+    )
+}
+
+/// JS memperbarui teks banner selama update berjalan (progres %).
+pub fn set_update_status_js(status: &str) -> String {
+    format!(
+        "var el=document.getElementById('agy-update-text'); if(el){{el.textContent=\"{}\";}}",
+        js_escape(status)
+    )
+}
+
+/// JS banner mode error: teks error + tombol buka halaman Releases.
+pub fn show_update_error_js(message: &str) -> String {
+    format!(
+        r#"(function(){{
+  var d=document.getElementById('agy-update-banner');
+  if(!d){{return;}}
+  d.style.display='block';
+  d.innerHTML='<div style="margin-bottom:10px;line-height:1.45;white-space:pre-wrap"></div>'
+    +'<button id="agy-update-open" style="background:#8ab4f8;color:#101010;border:0;'
+    +'border-radius:999px;padding:7px 16px;font-weight:600;cursor:pointer;margin-right:8px">'
+    +'Buka halaman Releases</button>'
+    +'<button id="agy-update-close" style="background:#2a2a2a;color:#e8eaed;'
+    +'border:1px solid #444;border-radius:999px;padding:7px 16px;cursor:pointer">Tutup</button>';
+  d.firstChild.textContent="{message}";
+  function ipc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
+  document.getElementById('agy-update-open').onclick=function(){{ipc('update:openReleases');}};
+  document.getElementById('agy-update-close').onclick=function(){{d.style.display='none';ipc('update:dismiss');}};
+}})();"#,
+        message = js_escape(message)
+    )
+}
+#[cfg(test)]
+mod update_banner_tests {
+    use super::*;
+
+    #[test]
+    fn banner_js_has_actions_and_version() {
+        let js = show_update_banner_js("0.2.1");
+        assert!(js.contains("AgyHost v0.2.1 tersedia"));
+        assert!(js.contains("Update sekarang"));
+        assert!(js.contains("update:now"));
+        assert!(js.contains("update:dismiss"));
+        let err = show_update_error_js("gagal \"x\"");
+        assert!(err.contains("Buka halaman Releases"));
+        assert!(err.contains("update:openReleases"));
     }
 }

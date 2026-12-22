@@ -5,9 +5,10 @@
 //! disesuaikan untuk desktop Windows.
 //!
 //! Prinsip kejujuran shim: yang belum bisa diimplementasikan host Rust
-//! harus no-op + log ke host, BUKAN pura-pura berhasil. Contohnya updater:
-//! host ini tidak punya updater, jadi `electronUpdater` selalu menjawab
-//! "tidak ada update dari host" dan menyuruh update lewat installer resmi.
+//! harus no-op + log ke host, BUKAN pura-pura berhasil. Contohnya
+//! `electronUpdater` UI core: update host AgyHost sendiri diurus
+//! modul update (banner dari GitHub Releases), bukan bridge Electron
+//! ini, jadi bridge-nya tetap menjawab jujur "bukan lewat sini".
 
 pub struct ShimConfig {
     /// Csrf awal saja; tiap spawn core host membuat csrf baru dan shim
@@ -65,8 +66,9 @@ pub fn build_shim(config: &ShimConfig) -> String {
             "\"host\":\"agy-host-rust\",",
             "\"profileSlug\":__agyProfileSlug,",
             "\"profileName\":__agyProfileName,",
-            "\"hostVersion\":\"0.2.0\"",
-            "}}"
+            "\"hostVersion\":\"",
+            env!("CARGO_PKG_VERSION"),
+            "\"}}"
         ),
         csrf = json_string(&config.csrf_token),
         version = json_string(&config.ide_version),
@@ -131,7 +133,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
   // Bridge host eksplisit. Semua fungsi di sini benar-benar bekerja,
   // kecuali yang ditandai no-op di komentarnya.
   window.__AGY_HOST__ = Object.freeze({{
-    version: "0.2.0",
+    version: "{host_version}",
     profileSlug: __agyProfileSlug,
     profileName: __agyProfileName,
     switchAccount: function () {{ ipc("switchAccount:"); }},
@@ -164,12 +166,13 @@ pub fn build_shim(config: &ShimConfig) -> String {
     window.nativeStorage = window.__AGY_HOST__.storage;
   }}
 
-  // Host Rust ini TIDAK punya updater. Jawaban jujur: tidak ada update
-  // dari host; update Antigravity tetap lewat installer resmi.
+  // Update AgyHost sendiri diurus host lewat banner GitHub Releases,
+  // bukan bridge Electron ini. Jawaban jujur: tidak ada update lewat
+  // jalur ini; update core Antigravity tetap lewat installer resmi.
   if (!window.electronUpdater) {{
     var noUpdater = function (name) {{
       return function () {{
-        hostLog("electronUpdater." + name + " dipanggil; host Rust tidak punya updater (no-op)");
+        hostLog("electronUpdater." + name + " dipanggil; update host lewat banner Releases, bridge ini no-op");
         return Promise.resolve({{ available: false, reason: "agy-host-rust-no-updater" }});
       }};
     }};
@@ -260,6 +263,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
         csrf = json_string(&config.csrf_token),
         home = json_string(&config.home_dir),
         appdata = json_string(&config.app_data_dir),
+        host_version = env!("CARGO_PKG_VERSION"),
     )
 }
 

@@ -1,4 +1,4 @@
-//! AgyHost v0.2.0 — host Rust ringan pengganti Electron untuk Antigravity.
+//! AgyHost v0.2.1 — host Rust ringan pengganti Electron untuk Antigravity.
 //!
 //! Arsitektur (pilihan A): UI/host = Rust + wry/tao + WebView2,
 //! core agent = `language_server.exe` Go milik Google. Repo/ZIP ini
@@ -11,15 +11,23 @@
 //! "Akun utama" = perilaku lama persis (home asli, data resmi kebawa).
 //! Profil tambahan punya home sendiri; token+state core terisolasi per
 //! profil. Ganti akun: pemilih di splash atau Ctrl+Shift+A di UI core.
+//!
+//! v0.2.1: self-update dari GitHub Releases (banner, klik user,
+//! verifikasi SHA-256 digest API), system tray (tutup jendela =
+//! sembunyi ke tray, core tetap jalan), dan perintah `antigravity`
+//! dari cmd/PowerShell lewat shim + PATH user (--install-cli).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod cli;
 mod core;
 mod log;
 mod profile;
 mod provision;
 mod shim;
 mod splash;
+mod tray;
+mod update;
 mod win;
 
 use std::path::PathBuf;
@@ -41,6 +49,13 @@ enum UserEvent {
     CoreFailed(u64, String),
     CoreExited(u64),
     ProvisionDone(u64, Result<(), String>),
+    UpdateCheckDone(Result<Option<update::UpdateInfo>, String>, bool),
+    UpdateNow,
+    UpdateDismiss,
+    UpdateProgress(String),
+    UpdateFailed(String),
+    UpdateReady(PathBuf),
+    Tray(tray::TrayAction),
     Retry,
     SwitchAccount,
     SelectProfile(String),
@@ -61,9 +76,14 @@ struct Args {
     devtools: bool,
     profile: Option<String>,
     list_profiles: bool,
+    check_update: bool,
+    install_cli: bool,
 }
 
-const HELP: &str = "AgyHost v0.2.0 — host Rust untuk core Antigravity resmi.\n\n\
+const HELP: &str = concat!(
+    "AgyHost v",
+    env!("CARGO_PKG_VERSION"),
+    " — host Rust untuk core Antigravity resmi.\n\n\
 Opsi:\n\
 \x20 --core <path>          path language_server.exe (atau env AGY_CORE_PATH)\n\
 \x20 --ide-version <versi>  override versi Antigravity, mis. 2.42.1\n\
@@ -71,13 +91,25 @@ Opsi:\n\
 \x20 --port-timeout <detik> batas tunggu port core (default: 60)\n\
 \x20 --profile <slug>       langsung start profil ini (default = Akun utama)\n\
 \x20 --list-profiles        cetak daftar profil lalu keluar\n\
+\x20 --check-update         cek versi terbaru di GitHub Releases lalu keluar\n\
+\x20 --install-cli          pasang perintah `antigravity` + `agyhost` ke PATH user\n\
 \x20 --devtools             aktifkan devtools WebView2\n\n\
 Fast switch account: Ctrl+Shift+A di UI, atau pemilih profil saat start\n\
 bila ada lebih dari satu profil. ZIP ini tidak berisi language_server;\n\
 bila core belum ada, first-run menawarkan unduh installer resmi dari\n\
-Google (verifikasi tanda tangan Google LLC sebelum install).";
+Google (verifikasi tanda tangan Google LLC sebelum install).\n\n\
+Self-update: AgyHost mengecek GitHub Releases di background dan \
+menampilkan banner bila ada versi baru; update hanya jalan atas \
+klik kamu dan SHA-256 ZIP-nya diverifikasi terhadap digest GitHub. \
+Tutup jendela = sembunyi ke system tray (core tetap jalan); \
+Keluar dari menu tray mematikan core bersih."
+);
 
 fn parse_args() -> Result<Args, String> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(raw: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
         core_override: None,
         ide_version_override: None,
@@ -86,8 +118,10 @@ fn parse_args() -> Result<Args, String> {
         devtools: cfg!(debug_assertions),
         profile: None,
         list_profiles: false,
+        check_update: false,
+        install_cli: false,
     };
-    let mut iter = std::env::args().skip(1);
+    let mut iter = raw;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--core" => {
@@ -120,6 +154,8 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--list-profiles" => args.list_profiles = true,
+            "--check-update" => args.check_update = true,
+            "--install-cli" => args.install_cli = true,
             "--devtools" => args.devtools = true,
             "--help" | "-h" => return Err(HELP.to_string()),
             other => {
@@ -139,6 +175,30 @@ fn host_data_dir() -> PathBuf {
         return PathBuf::from(local_app_data).join("AgyHost");
     }
     std::env::temp_dir().join("AgyHost")
+}
+
+/// Settings host sederhana di %LOCALAPPDATA%\AgyHost\settings.json.
+/// Saat ini cuma close_to_tray (default true sesuai permintaan tray).
+fn load_close_to_tray(data_dir: &std::path::Path) -> bool {
+    let raw = std::fs::read_to_string(data_dir.join("settings.json")).unwrap_or_default();
+    parse_close_to_tray(&raw)
+}
+
+fn parse_close_to_tray(raw: &str) -> bool {
+    let Some(pos) = raw.find("\"close_to_tray\"") else {
+        return true;
+    };
+    let rest = raw[pos..].trim_start_matches(|c: char| c != ':');
+    let rest = rest.trim_start_matches(':').trim_start();
+    !rest.starts_with("false")
+}
+
+fn save_close_to_tray(data_dir: &std::path::Path, enabled: bool) {
+    let _ = std::fs::create_dir_all(data_dir);
+    let body = format!("{{\"close_to_tray\": {enabled}}}\n");
+    if let Err(e) = std::fs::write(data_dir.join("settings.json"), body) {
+        host_log!("PERINGATAN: gagal menyimpan settings.json: {e}");
+    }
 }
 
 fn fatal(message: &str) -> ! {
@@ -323,6 +383,10 @@ struct HostState {
     generation: u64,
     running: Option<Arc<Mutex<core::RunningCore>>>,
     provisioning: bool,
+    pending_update: Option<update::UpdateInfo>,
+    update_dismissed: bool,
+    updating: bool,
+    close_to_tray: bool,
 }
 
 impl HostState {
@@ -395,7 +459,12 @@ fn main() {
     let data_dir = host_data_dir();
     let log_path = data_dir.join("logs").join("agy-host.log");
     log::init(&log_path);
-    host_log!("=== AgyHost v0.2.0 start ===");
+    host_log!(concat!(
+        "=== AgyHost v",
+        env!("CARGO_PKG_VERSION"),
+        " start ==="
+    ));
+    update::cleanup_old_exe();
 
     let args = match parse_args() {
         Ok(args) => args,
@@ -416,6 +485,44 @@ fn main() {
             println!("- {} [{}]{marker}", p.name, p.slug);
         }
         return;
+    }
+
+    if args.check_update {
+        win::attach_parent_console();
+        println!("AgyHost v{}", update::current_version());
+        match update::fetch_releases() {
+            Ok(raw) => {
+                match update::latest_tag(&raw) {
+                    Some(latest) => println!("Terbaru di GitHub Releases: v{latest}"),
+                    None => println!("Tidak ada rilis valid di GitHub Releases."),
+                }
+                match update::select_update(&raw, update::current_version()) {
+                    Some(info) => {
+                        println!("Update tersedia: v{}", info.version);
+                        println!("Download: {}", info.download_url);
+                        println!("Catatan rilis: {}", info.html_url);
+                        println!("Atau buka AgyHost dan klik Update sekarang di banner.");
+                    }
+                    None => println!("Sudah versi terbaru."),
+                }
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.install_cli {
+        win::attach_parent_console();
+        match cli::install_cli(&data_dir) {
+            Ok(summary) => {
+                println!("{summary}");
+                return;
+            }
+            Err(message) => fatal(&message),
+        }
     }
 
     // Profil awal: --profile eksplisit, atau terakhir dipakai.
@@ -461,6 +568,10 @@ fn main() {
         generation: 0,
         running: None,
         provisioning: false,
+        pending_update: None,
+        update_dismissed: false,
+        updating: false,
+        close_to_tray: load_close_to_tray(&data_dir),
     };
     state.refresh_version(args.ide_version_override.as_deref());
 
@@ -530,6 +641,12 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::AddProfile(percent_decode(name)));
             } else if let Some(slug) = body.strip_prefix("profile:delete:") {
                 let _ = ipc_proxy.send_event(UserEvent::DeleteProfile(slug.to_string()));
+            } else if body == "update:now" {
+                let _ = ipc_proxy.send_event(UserEvent::UpdateNow);
+            } else if body == "update:dismiss" {
+                let _ = ipc_proxy.send_event(UserEvent::UpdateDismiss);
+            } else if body == "update:openReleases" {
+                open_external_checked(update::RELEASES_PAGE);
             } else if body == "provision:download" {
                 let _ = ipc_proxy.send_event(UserEvent::ProvisionDownload);
             } else if body == "provision:openDownloadPage" {
@@ -616,6 +733,29 @@ fn main() {
         state.current.slug
     );
 
+    // System tray: klik kiri tampilkan jendela, klik kanan menu.
+    // Aksi diteruskan ke event loop; core tidak disentuh dari WndProc.
+    let tray_proxy = proxy.clone();
+    let mut tray_icon = tray::install(
+        move |action| {
+            let _ = tray_proxy.send_event(UserEvent::Tray(action));
+        },
+        state.close_to_tray,
+    );
+    if tray_icon.is_none() {
+        host_log!("tray tidak tersedia; tutup jendela = keluar seperti biasa");
+    }
+
+    // Cek update di background saat splash/pemilih tampil; tidak
+    // memblokir start core. Gagal (offline/rate limit) cuma log.
+    {
+        let check_proxy = proxy.clone();
+        std::thread::spawn(move || {
+            let result = update::check_for_update();
+            let _ = check_proxy.send_event(UserEvent::UpdateCheckDone(result, false));
+        });
+    }
+
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
@@ -645,14 +785,41 @@ fn main() {
             }};
         }
 
+        // Banner update ditampilkan ulang setelah ganti halaman
+        // (splash/pemilih/UI core) selama belum di-dismiss user.
+        macro_rules! apply_update_banner {
+            () => {{
+                if !state.update_dismissed {
+                    if let Some(info) = &state.pending_update {
+                        let _ = webview
+                            .evaluate_script(&splash::show_update_banner_js(&info.version));
+                    }
+                }
+            }};
+        }
+
+        macro_rules! show_window {
+            () => {{
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+            }};
+        }
+
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                host_log!("jendela ditutup user; mematikan core");
-                state.stop_core(&allowed);
-                *control_flow = ControlFlow::Exit;
+                if state.close_to_tray && tray_icon.is_some() {
+                    host_log!("jendela disembunyikan ke tray; core tetap jalan");
+                    window.set_visible(false);
+                } else {
+                    host_log!("jendela ditutup user; mematikan core");
+                    state.stop_core(&allowed);
+                    drop(tray_icon.take());
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             Event::UserEvent(UserEvent::Status(generation, status)) => {
                 if generation == state.generation {
@@ -699,6 +866,18 @@ fn main() {
                 if let Err(e) = webview.load_url(&url) {
                     host_log!("gagal navigasi ke UI core: {e}");
                 }
+                // Banner update di atas UI core (halaman baru, elemen
+                // banner lama hilang). Delay kecil supaya DOM siap;
+                // evaluate_script ke halaman yang belum load bisa
+                // hilang, jadi banner juga muncul lagi saat ganti akun.
+                if state.pending_update.is_some() && !state.update_dismissed {
+                    let banner_proxy = proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(3));
+                        let _ = banner_proxy
+                            .send_event(UserEvent::UpdateProgress(String::new()));
+                    });
+                }
             }
             Event::UserEvent(UserEvent::CoreFailed(generation, message)) => {
                 if generation == state.generation {
@@ -743,6 +922,7 @@ fn main() {
                     &state.store.last_profile,
                     None,
                 ));
+                apply_update_banner!();
             }
             Event::UserEvent(UserEvent::SelectProfile(slug)) => match state.store.find(&slug) {
                 Some(profile) => {
@@ -898,6 +1078,187 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::UpdateCheckDone(result, manual)) => {
+                match result {
+                    Ok(Some(info)) => {
+                        host_log!(
+                            "update tersedia: v{} (sekarang v{})",
+                            info.version,
+                            update::current_version()
+                        );
+                        state.pending_update = Some(info);
+                        state.update_dismissed = false;
+                        apply_update_banner!();
+                    }
+                    Ok(None) => {
+                        host_log!("cek update: sudah versi terbaru");
+                        if manual {
+                            win::message_box_info(
+                                "AgyHost — cek update",
+                                &format!(
+                                    "Sudah versi terbaru (v{}).",
+                                    update::current_version()
+                                ),
+                            );
+                        }
+                    }
+                    Err(message) => {
+                        // Background: diam saja di log. Manual: laporkan.
+                        host_log!("cek update gagal: {message}");
+                        if manual {
+                            win::message_box("AgyHost — cek update gagal", &message);
+                        }
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::UpdateDismiss) => {
+                state.update_dismissed = true;
+            }
+            Event::UserEvent(UserEvent::UpdateNow) => {
+                if state.updating {
+                    host_log!("update sudah berjalan; klik diabaikan");
+                    return;
+                }
+                let Some(info) = state.pending_update.clone() else {
+                    host_log!("update:now tanpa pending update; diabaikan");
+                    return;
+                };
+                state.updating = true;
+                let update_proxy = proxy.clone();
+                let data_dir = state.data_dir.clone();
+                host_log!("update ke v{} dimulai atas klik user", info.version);
+                std::thread::spawn(move || {
+                    let progress_proxy = update_proxy.clone();
+                    let result = update::perform_update(&info, &data_dir, move |status| {
+                        let _ = progress_proxy.send_event(UserEvent::UpdateProgress(status));
+                    });
+                    match result {
+                        Ok(exe) => {
+                            let _ = update_proxy.send_event(UserEvent::UpdateReady(exe));
+                        }
+                        Err(message) => {
+                            let _ = update_proxy.send_event(UserEvent::UpdateFailed(message));
+                        }
+                    }
+                });
+            }
+            Event::UserEvent(UserEvent::UpdateProgress(status)) => {
+                if status.is_empty() {
+                    // Sinyal tampilkan ulang banner (mis. setelah UI
+                    // core selesai load).
+                    apply_update_banner!();
+                } else {
+                    let _ = webview.evaluate_script(&splash::set_update_status_js(&status));
+                }
+            }
+            Event::UserEvent(UserEvent::UpdateFailed(message)) => {
+                state.updating = false;
+                host_log!("update gagal: {message}");
+                show_window!();
+                let _ = webview.evaluate_script(&splash::show_update_error_js(&message));
+                win::message_box("AgyHost — update gagal", &message);
+            }
+            Event::UserEvent(UserEvent::UpdateReady(exe)) => {
+                host_log!("update terpasang; restart ke exe baru: {}", exe.display());
+                state.stop_core(&allowed);
+                drop(tray_icon.take());
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                match std::process::Command::new(&exe).args(&args).spawn() {
+                    Ok(_) => {
+                        host_log!("proses baru jalan; proses lama keluar bersih");
+                    }
+                    Err(e) => {
+                        win::message_box(
+                            "AgyHost — update terpasang",
+                            &format!(
+                                "Versi baru sudah terpasang di {}, tapi gagal                                  dijalankan otomatis: {e}\n\nJalankan AgyHost.exe                                  manual untuk memakai versi baru.",
+                                exe.display()
+                            ),
+                        );
+                    }
+                }
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::Tray(action)) => match action {
+                tray::TrayAction::Show => {
+                    show_window!();
+                }
+                tray::TrayAction::SwitchAccount => {
+                    show_window!();
+                    host_log!("ganti akun dari tray");
+                    state.stop_core(&allowed);
+                    state.generation += 1;
+                    let _ = webview.load_html(&splash::picker_html(
+                        &state.store.all_profiles(),
+                        &state.store.last_profile,
+                        None,
+                    ));
+                    apply_update_banner!();
+                }
+                tray::TrayAction::OpenProfileData => {
+                    // Folder .gemini profil aktif: default = home asli,
+                    // tambahan = home profilnya. Di sinilah plugin +
+                    // data core profil itu tinggal.
+                    let home = profile::home_env(&state.data_dir, &state.current.slug)
+                        .first()
+                        .map(|(_, p)| p.clone())
+                        .unwrap_or_else(|| {
+                            PathBuf::from(
+                                std::env::var("USERPROFILE")
+                                    .or_else(|_| std::env::var("HOME"))
+                                    .unwrap_or_default(),
+                            )
+                        });
+                    let folder = home.join(".gemini");
+                    let _ = std::fs::create_dir_all(&folder);
+                    host_log!(
+                        "buka folder data profil {}: {}",
+                        state.current.slug,
+                        folder.display()
+                    );
+                    if !win::open_external(&folder.to_string_lossy()) {
+                        win::message_box(
+                            "AgyHost",
+                            &format!("Gagal membuka folder:\n{}", folder.display()),
+                        );
+                    }
+                }
+                tray::TrayAction::CheckUpdate => {
+                    host_log!("cek update manual dari tray");
+                    let check_proxy = proxy.clone();
+                    std::thread::spawn(move || {
+                        let result = update::check_for_update();
+                        let _ = check_proxy
+                            .send_event(UserEvent::UpdateCheckDone(result, true));
+                    });
+                }
+                tray::TrayAction::InstallCli => {
+                    host_log!("pasang perintah antigravity dari tray");
+                    match cli::install_cli(&state.data_dir) {
+                        Ok(summary) => {
+                            win::message_box_info("AgyHost — perintah antigravity", &summary)
+                        }
+                        Err(message) => {
+                            win::message_box("AgyHost — pasang perintah gagal", &message)
+                        }
+                    }
+                }
+                tray::TrayAction::ToggleCloseToTray => {
+                    state.close_to_tray = !state.close_to_tray;
+                    tray::set_close_to_tray(state.close_to_tray);
+                    save_close_to_tray(&state.data_dir, state.close_to_tray);
+                    host_log!(
+                        "tutup ke tray: {}",
+                        if state.close_to_tray { "ON" } else { "OFF" }
+                    );
+                }
+                tray::TrayAction::Quit => {
+                    host_log!("keluar dari tray; mematikan core bersih");
+                    state.stop_core(&allowed);
+                    drop(tray_icon.take());
+                    *control_flow = ControlFlow::Exit;
+                }
+            },
             _ => {}
         }
     });
@@ -906,6 +1267,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_cli_flags() {
+        let args = parse_args_from(
+            ["--install-cli".to_string(), "--check-update".to_string()].into_iter(),
+        )
+        .unwrap();
+        assert!(args.install_cli);
+        assert!(args.check_update);
+        let args =
+            parse_args_from(["--profile".to_string(), "kedua".to_string()].into_iter()).unwrap();
+        assert_eq!(args.profile.as_deref(), Some("kedua"));
+        assert!(!args.install_cli);
+        assert!(parse_args_from(["--ngawur".to_string()].into_iter()).is_err());
+    }
+
+    #[test]
+    fn close_to_tray_setting_parse() {
+        assert!(parse_close_to_tray(""));
+        assert!(parse_close_to_tray("{\"close_to_tray\": true}"));
+        assert!(!parse_close_to_tray("{\"close_to_tray\": false}"));
+        assert!(!parse_close_to_tray("{ \"close_to_tray\":false }"));
+        assert!(parse_close_to_tray("{\"lain\": false}"));
+    }
 
     #[test]
     fn percent_codec_roundtrip() {

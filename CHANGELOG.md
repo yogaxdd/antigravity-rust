@@ -1,5 +1,39 @@
 # Changelog AgyHost
 
+## v0.2.1 — 22 Des 2026
+
+- **Self-update dari GitHub Releases**: cek list releases
+  `yogaxdd/antigravity-rust` di background saat splash/pemilih tampil
+  (tidak memblokir core; gagal cek cuma log), banner "AgyHost vX.Y.Z
+  tersedia" + **Update sekarang**/**Nanti**. Klik = unduh ZIP portable
+  dari GitHub (progres %), verifikasi **SHA-256 terhadap digest API**
+  (hilang/mismatch = berhenti, file dihapus), ekstrak PowerShell
+  `Expand-Archive`, ganti exe trik rename (`.old` dibersihkan start
+  berikutnya), core dimatikan bersih, restart ke versi baru. Folder
+  exe tidak writable = error jelas + tombol buka halaman Releases.
+  CLI `--check-update`. **Pengguna v0.2.0 update manual sekali** ke
+  v0.2.1 karena v0.2.0 belum punya updater.
+- **System tray**: ikon tray + menu klik kanan Bahasa Indonesia (Buka
+  Antigravity, Ganti akun, Buka folder data profil, Cek update,
+  Pasang perintah antigravity, centang Tutup ke tray, Keluar). Klik
+  kiri/double-click tampilkan jendela. Tutup jendela (X) = sembunyi
+  ke tray, core tetap jalan; Keluar dari tray mematikan core bersih.
+  Centang "Tutup ke tray" tersimpan di `settings.json` (default ON).
+- **Perintah `antigravity` dari cmd**: menu tray / `--install-cli`
+  memasang shim `antigravity.cmd` + alias `agyhost.cmd` di
+  `%LOCALAPPDATA%\AgyHost\bin\` (forward semua arg ke exe saat ini)
+  dan menambahkan folder bin ke PATH user (HKCU, tanpa admin,
+  idempotent, broadcast perubahan). Perintah ini membuka AgyHost
+  kita, bukan Antigravity resmi.
+- **Plugin**: tetap diurus core/UI Google (host tidak punya
+  marketplace sendiri); plugin Akun utama harusnya kebawa, profil
+  tambahan terpisah, belum terverifikasi di LOQ. Menu tray "Buka
+  folder data profil" membuka folder `.gemini` profil aktif.
+- Belum terverifikasi di LOQ: self-update end-to-end, tray,
+  tutup-ke-tray, shim/PATH, plugin, plus semua catatan v0.2.0 (UI
+  kebuka penuh, login profil baru, switch saat jalan, auto-provision,
+  RAM total).
+
 ## v0.2.0 — 22 Des 2026
 
 - **Fast switch account**: profil terpisah per akun. Akun utama =

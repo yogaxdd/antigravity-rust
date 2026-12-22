@@ -191,22 +191,25 @@ pub fn resolve_installer_url() -> Result<String, String> {
     ))
 }
 
-/// Unduh installer dengan progres. `on_progress(persen)` dipanggil dari
-/// thread ini; pemanggil meneruskannya ke splash.
-pub fn download_installer(
+/// Unduh file apa pun dengan progres % (curl.exe bawaan Windows).
+/// Dipakai provision core dan self-update. URL divalidasi pemanggil.
+pub fn download_with_progress(
     url: &str,
     dest: &Path,
     mut on_progress: impl FnMut(f32),
 ) -> Result<(), String> {
-    validate_installer_url(url)?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Gagal membuat folder unduhan: {e}"))?;
     }
-    let partial = dest.with_extension("exe.part");
+    let partial = {
+        let mut name = dest.as_os_str().to_os_string();
+        name.push(".part");
+        PathBuf::from(name)
+    };
     let _ = std::fs::remove_file(&partial);
 
-    host_log!("mengunduh installer resmi dari {url}");
+    host_log!("mengunduh dari {url}");
     let mut child = Command::new("curl.exe")
         .args([
             "-fL",
@@ -262,28 +265,39 @@ pub fn download_installer(
     if !status.success() {
         let _ = std::fs::remove_file(&partial);
         return Err(format!(
-            "Unduhan installer gagal (curl status {status}).\n\n\
-             Cek koneksi internet lalu tekan Download core resmi lagi, \
-             atau download manual dari {DOWNLOAD_PAGE}."
+            "Unduhan gagal (curl status {status}).\n\n\
+             Cek koneksi internet lalu coba lagi."
         ));
     }
     let size = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
-    // Installer resmi ~190 MB; jauh di bawah itu = bukan installer utuh.
-    if size < 50 * 1024 * 1024 {
+    if size == 0 {
         let _ = std::fs::remove_file(&partial);
+        return Err("File hasil unduhan kosong. Cek koneksi lalu coba lagi.".to_string());
+    }
+    std::fs::rename(&partial, dest)
+        .map_err(|e| format!("Gagal menyimpan unduhan ke {}: {e}", dest.display()))?;
+    host_log!("unduhan selesai: {} ({} KB)", dest.display(), size / 1024);
+    Ok(())
+}
+
+/// Unduh installer resmi: validasi URL bucket + cek ukuran minimum
+/// (installer resmi ~190 MB; jauh di bawah itu = bukan installer utuh).
+pub fn download_installer(
+    url: &str,
+    dest: &Path,
+    on_progress: impl FnMut(f32),
+) -> Result<(), String> {
+    validate_installer_url(url)?;
+    download_with_progress(url, dest, on_progress)?;
+    let size = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if size < 50 * 1024 * 1024 {
+        let _ = std::fs::remove_file(dest);
         return Err(format!(
             "File hasil unduhan cuma {} MB, jauh dari ukuran installer resmi \
              (~190 MB). File dihapus, tidak dijalankan.",
             size / (1024 * 1024)
         ));
     }
-    std::fs::rename(&partial, dest)
-        .map_err(|e| format!("Gagal menyimpan installer ke {}: {e}", dest.display()))?;
-    host_log!(
-        "installer terunduh: {} ({} MB)",
-        dest.display(),
-        size / (1024 * 1024)
-    );
     Ok(())
 }
 

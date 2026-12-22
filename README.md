@@ -21,14 +21,17 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.0** (fast switch account + auto-provision core).
+Status: **v0.2.1** (self-update dari GitHub Releases + system tray +
+perintah `antigravity` dari cmd; v0.2: fast switch account +
+auto-provision core).
 Tes pertama di LOQ (22 Des 2026, v0.1): jendela terbuka dan core
 berhasil spawn, tapi WebView2 menampilkan `ERR_SSL_PROTOCOL_ERROR` —
 core ternyata melayani plain HTTP di port loopback-nya, bukan HTTPS
 self-signed seperti asumsi v0.1. v0.1.1 mem-probe skema (http/https)
 sebelum navigasi dan membuka splash gelap bergaya Antigravity selama
 core menyala. UI core kebuka penuh setelah probe, login profil baru,
-switch saat jalan, dan auto-provision **belum terverifikasi** di LOQ;
+switch saat jalan, auto-provision, self-update, dan tray
+**belum terverifikasi** di LOQ;
 lihat daftar di bawah.
 
 ## Kenapa
@@ -139,6 +142,79 @@ data/token yang sama.
 - CLI: `--profile <slug>` langsung start profil tertentu,
   `--list-profiles` mencetak daftar profil.
 
+## Self-update dari GitHub Releases (v0.2.1)
+
+AgyHost mengecek rilis baru di
+[github.com/yogaxdd/antigravity-rust/releases](https://github.com/yogaxdd/antigravity-rust/releases)
+di background saat splash/pemilih akun tampil (list releases, karena
+rilis kita prerelease). Cek gagal (offline/rate limit) cuma dicatat di
+log dan tidak mengganggu UI. Bila ada versi lebih baru, banner kecil
+muncul: **Update sekarang** / **Nanti**.
+
+Klik Update sekarang = ZIP portable diunduh dari GitHub (progres % di
+banner), **SHA-256-nya diverifikasi terhadap digest dari API GitHub**
+(digest hilang/tidak cocok = berhenti, file dihapus, tidak ada yang
+dipasang), diekstrak pakai PowerShell `Expand-Archive` bawaan Windows,
+exe lama di-rename jadi `AgyHost.exe.old`, exe baru dipasang dengan
+nama yang sama, core dimatikan bersih, lalu AgyHost restart sendiri ke
+versi baru. File `.old` dibersihkan saat start berikutnya. Folder exe
+tidak bisa ditulis = error jelas + tombol buka halaman Releases untuk
+update manual. Update **tidak pernah** jalan otomatis tanpa klik.
+
+Catatan: pengguna **v0.2.0 harus update manual sekali** ke v0.2.1
+(download ZIP dari Releases, timpa exe lama), karena v0.2.0 belum punya
+updater. Sesudah itu update berikutnya lewat banner. Cek manual:
+`AgyHost.exe --check-update` atau menu tray **Cek update**. Ini update
+host AgyHost saja; update core Antigravity tetap lewat installer resmi
+Google (sesudahnya AgyHost otomatis memakai core baru).
+
+## System tray (v0.2.1)
+
+Ikon AgyHost di system tray Windows. Klik kiri/double-click =
+tampilkan jendela. Klik kanan = menu: **Buka Antigravity**, **Ganti
+akun** (sama seperti Ctrl+Shift+A), **Buka folder data profil**
+(folder `.gemini` profil aktif di Explorer), **Cek update**, **Pasang
+perintah antigravity**, centang **Tutup ke tray**, **Keluar**.
+
+Tutup jendela (X) = **sembunyi ke tray, core tetap jalan** (agent di
+background tidak mati). **Keluar** dari tray = core dimatikan bersih
+lalu proses keluar, ikon tray hilang. Perilaku tutup-ke-tray bisa
+dimatikan dari centang menu itu; pilihan tersimpan di
+`%LOCALAPPDATA%\AgyHost\settings.json` (default ON).
+
+## Perintah `antigravity` dari cmd (v0.2.1)
+
+Menu tray **Pasang perintah antigravity** atau
+`AgyHost.exe --install-cli` memasang shim
+`%LOCALAPPDATA%\AgyHost\bin\antigravity.cmd` (+ alias `agyhost.cmd`)
+yang meneruskan semua arg ke exe AgyHost saat ini, dan menambahkan
+folder bin itu ke **PATH user** (registry HKCU, tanpa admin,
+idempotent). Sesudah itu, di terminal **baru**:
+
+```
+antigravity
+antigravity --profile <slug>
+antigravity --check-update
+```
+
+Catatan: perintah `antigravity` ini membuka **AgyHost kita** (host
+Rust), bukan Antigravity resmi Google. Bila PATH sudah punya
+`antigravity` lain, pemasangan melaporkan lokasinya tapi shim tetap
+dipasang; mana yang menang tergantung urutan PATH. Kalau exe AgyHost
+dipindah folder, jalankan `--install-cli` sekali lagi dari lokasi baru.
+
+## Plugin
+
+Plugin resmi Antigravity diurus **core/UI Google**, bukan host ini, jadi
+AgyHost tidak punya marketplace/installer plugin sendiri. Plugin yang
+dipasang lewat UI core harusnya jalan seperti biasa karena core dan
+folder datanya sama dengan Antigravity resmi: plugin di **Akun utama
+kebawa**, sedangkan profil tambahan terpisah (pluginnya sendiri di
+home profil itu; lihat menu tray **Buka folder data profil**). Ini
+**belum terverifikasi di LOQ**. Plugin yang butuh kemampuan host
+Electron khusus (mis. computer-use/actuator) mungkin gagal di host
+Rust ini.
+
 ## Peringatan bug SSD — cek versi core dulu
 
 Core Antigravity versi lama punya bug fatal: output command background
@@ -207,11 +283,11 @@ Jangan percaya klaim ringan sebelum angka ini ada. Di LOQ:
 Ukur juga setelah satu sesi agent nyata, bukan cuma idle — core bisa
 tumbuh saat indexing/tool berjalan.
 
-## Belum terverifikasi (v0.2.0)
+## Belum terverifikasi (v0.2.1)
 
 Sudah terbukti dari tes LOQ pertama: jendela terbuka, core spawn, port
 ter-parse, dan skema core di mesin itu plain HTTP (bukan HTTPS).
-Sisanya baru terbukti setelah tes v0.2.0 di LOQ:
+Sisanya baru terbukti setelah tes v0.2.1 di LOQ:
 
 - **Auto-provision core**: resolusi URL dari halaman download/feed,
   unduhan + progres, verifikasi Authenticode Google LLC, dan install
@@ -235,9 +311,15 @@ Sisanya baru terbukti setelah tes v0.2.0 di LOQ:
   callback-nya kembali ke core dengan benar belum dites.
 - **Voice/mic**: izin mic diteruskan ke WebView2/Windows apa adanya;
   fitur voice UI belum dites.
-- **Updater**: host tidak punya updater sama sekali (sengaja no-op +
-  log). Update Antigravity tetap lewat installer resmi; setelah update,
-  AgyHost otomatis memakai core baru.
+- **Self-update host**: cek Releases, banner, unduh + verifikasi
+  SHA-256 digest, ganti exe, dan restart belum pernah dijalankan
+  end-to-end di Windows asli. Pengguna v0.2.0 update manual sekali ke
+  v0.2.1. Update core Antigravity tetap lewat installer resmi; setelah
+  update, AgyHost otomatis memakai core baru.
+- **Tray + perintah `antigravity`**: ikon/menu tray, tutup-ke-tray,
+  shim cmd, dan penambahan PATH user belum terverifikasi di LOQ.
+- **Plugin**: plugin resmi dari UI core belum dites di host ini (lihat
+  bagian Plugin).
 - **Sidecars**: flag `--enable_sidecars` diteruskan seperti host resmi,
   tapi perilaku sidecar (browser agent, dll) di bawah host ini belum
   dites.
@@ -257,7 +339,10 @@ src/main.rs   jendela tao + WebView2, state profil/provision, navigasi terkunci
 src/core.rs   locate/spawn core, parse port, probe skema, cek versi, csrf
 src/profile.rs profil akun: slug, metadata profiles.json, home per profil
 src/provision.rs unduh+verifikasi+install core resmi saat first-run
-src/splash.rs splash, pemilih profil, provision, error inline gelap
+src/splash.rs splash, pemilih profil, provision, error, banner update
+src/update.rs self-update dari GitHub Releases (semver, digest SHA-256)
+src/tray.rs   system tray Win32 (menu, tutup ke tray)
+src/cli.rs    shim perintah antigravity/agyhost + PATH user
 assets/       ikon orbit+A buatan sendiri (.ico exe + .rgba jendela)
 build.rs      pasang ikon exe Windows via winresource
 src/shim.rs   shim JS bridge (config, storage, updater no-op, mic)

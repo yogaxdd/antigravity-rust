@@ -174,7 +174,24 @@ pub fn open_external(url: &str) -> bool {
 /// Dialog error native — penting karena binary GUI tidak punya konsol.
 #[cfg(windows)]
 pub fn message_box(title: &str, message: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR;
+    message_box_icon(title, message, MB_ICONERROR);
+}
+
+/// Dialog info native (ikon i, bukan error).
+#[cfg(windows)]
+pub fn message_box_info(title: &str, message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION;
+    message_box_icon(title, message, MB_ICONINFORMATION);
+}
+
+#[cfg(windows)]
+fn message_box_icon(
+    title: &str,
+    message: &str,
+    icon: windows_sys::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE,
+) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK};
     let title_w = wide(title);
     let message_w = wide(message);
     unsafe {
@@ -182,7 +199,7 @@ pub fn message_box(title: &str, message: &str) {
             std::ptr::null_mut(),
             message_w.as_ptr(),
             title_w.as_ptr(),
-            MB_OK | MB_ICONERROR,
+            MB_OK | icon,
         );
     }
 }
@@ -190,6 +207,11 @@ pub fn message_box(title: &str, message: &str) {
 #[cfg(not(windows))]
 pub fn message_box(title: &str, message: &str) {
     eprintln!("[{title}] {message}");
+}
+
+#[cfg(not(windows))]
+pub fn message_box_info(title: &str, message: &str) {
+    println!("[{title}] {message}");
 }
 
 /// Tempel ke konsol parent (terminal yang menjalankan exe) supaya
@@ -205,3 +227,28 @@ pub fn attach_parent_console() {
 
 #[cfg(not(windows))]
 pub fn attach_parent_console() {}
+
+/// Broadcast WM_SETTINGCHANGE ("Environment") supaya terminal/Explorer
+/// baru membaca PATH user yang baru ditulis --install-cli.
+#[cfg(windows)]
+pub fn broadcast_setting_change() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+    let area = wide("Environment");
+    let mut result: usize = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            area.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut result,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn broadcast_setting_change() {}
