@@ -840,8 +840,9 @@ mod tests {
         ]"#;
         let accounts = parse_import_json(raw);
         assert_eq!(accounts.len(), 2);
-        assert_eq!(accounts[0].email, "satu@example.com");
-        assert_eq!(accounts[1].email, "dua@example.com");
+        // Dedup email entri terakhir menang: urutan bisa berubah.
+        assert!(accounts.iter().any(|a| a.email == "satu@example.com"));
+        assert!(accounts.iter().any(|a| a.email == "dua@example.com"));
         // Vault JSON roundtrip + injeksi refresh-only.
         let base = temp_base("import");
         let vault = base.join("akun.bin");
