@@ -321,7 +321,7 @@ fn save_settings(data_dir: &std::path::Path, settings: HostSettings) {
         zoom_clamp(settings.zoom_percent),
         settings.low_ram,
         settings.discord_rpc,
-        settings.discord_client_id.replace('\\', "").replace('"', "")
+        settings.discord_client_id.replace(['\\', '"'], "")
     );
     if let Err(e) = std::fs::write(data_dir.join("settings.json"), body) {
         host_log!("PERINGATAN: gagal menyimpan settings.json: {e}");
