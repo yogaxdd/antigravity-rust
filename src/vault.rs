@@ -556,9 +556,13 @@ pub fn parse_import_json(raw: &str) -> Vec<AccountVault> {
     let mut from = 0;
     while let Some(rel) = raw[from..].find("\"refresh_token\"") {
         let at = from + rel;
-        // Email terdekat sebelum refresh_token ini (objek yang sama).
-        let window_start = raw[..at].rfind('{').unwrap_or(0);
-        let email = extract_json_string(&raw[window_start..at], "email").unwrap_or_default();
+        // Email terakhir sebelum refresh_token ini (objek yang
+        // sama, termasuk bentuk bersarang token.refresh_token).
+        let before = &raw[..at];
+        let email = before
+            .rfind("\"email\"")
+            .and_then(|pos| extract_json_string(&before[pos..], "email"))
+            .unwrap_or_default();
         let Some(refresh_token) = extract_json_string(&raw[at..], "refresh_token") else {
             break;
         };
