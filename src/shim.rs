@@ -1176,9 +1176,10 @@ pub fn build_shim(config: &ShimConfig) -> String {
     var item = document.createElement("div");
     item.setAttribute("role", "menuitem");
     item.textContent = label;
+    // Semua item fitur wajib bisa diklik dan beraksi (v0.3.5);
+    // item info non-klik tidak dimasukkan ke menu.
     item.style.cssText = "padding:5px 12px;font:inherit;color:inherit;" +
-      "white-space:nowrap;" +
-      (action ? "cursor:pointer;" : "opacity:.72;cursor:default;");
+      "white-space:nowrap;cursor:pointer;";
     if (action) {{
       item.addEventListener("mouseenter", function () {{
         item.style.background = "rgba(255,255,255,.09)";
@@ -1220,16 +1221,11 @@ pub fn build_shim(config: &ShimConfig) -> String {
       "Devlog — Ctrl+Shift+L",
       function () {{ __agyDevlogInstall(); __agyDevlogToggle(); }}));
     section.appendChild(__agyFeatureItem(
+      "Mode hemat RAM (toggle, restart)",
+      function () {{ ipc("settings:toggleLowRam"); }}));
+    section.appendChild(__agyFeatureItem(
       "Cek update Rustivity",
       function () {{ ipc("update:check"); }}));
-    section.appendChild(__agyFeatureItem(
-      "Mode hemat RAM — menu tray", null));
-    section.appendChild(__agyFeatureItem(
-      "Tray + tutup ke tray", null));
-    section.appendChild(__agyFeatureItem(
-      "Self-update dari GitHub Releases", null));
-    section.appendChild(__agyFeatureItem("Single-instance", null));
-    section.appendChild(__agyFeatureItem("Title bar terpadu", null));
     return section;
   }}
   function __agyPatchRustivityMenu() {{
@@ -1458,10 +1454,17 @@ mod tests {
         assert!(shim.contains("Account manager — Ctrl+Shift+A"));
         assert!(shim.contains("Zoom reset 100% — Ctrl+0"));
         assert!(shim.contains("Devlog — Ctrl+Shift+L"));
-        assert!(shim.contains("Mode hemat RAM — menu tray"));
-        assert!(shim.contains("Self-update dari GitHub Releases"));
-        assert!(shim.contains("Single-instance"));
-        assert!(shim.contains("Title bar terpadu"));
+        // Menu fitur hanya item klik beraksi (v0.3.5): Mode hemat
+        // RAM jadi toggle ipc, item info non-klik dibuang.
+        assert!(shim.contains("Mode hemat RAM (toggle, restart)"));
+        assert!(shim.contains(r#"ipc("settings:toggleLowRam")"#));
+        assert!(shim.contains("Cek update Rustivity"));
+        assert!(!shim.contains("Mode hemat RAM — menu tray"));
+        assert!(!shim.contains("Tray + tutup ke tray"));
+        assert!(!shim.contains("Self-update dari GitHub Releases"));
+        assert!(!shim.contains("Single-instance"));
+        assert!(!shim.contains("Title bar terpadu"));
+        assert!(!shim.contains(", null))"));
     }
 
     #[test]

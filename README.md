@@ -8,7 +8,7 @@
 pengganti Electron untuk Antigravity di Windows. Menu bar UI
 menampilkan **Rustivity**, judul jendela **Rustivity (AgyHost)**,
 dan item versi di menu menampilkan versi host + versi core
-(mis. `Rustivity v0.3.4 · Core 2.42.0.0`).
+(mis. `Rustivity v0.3.5 · Core 2.42.0.0`).
 UI-nya tetap UI Antigravity asli, core-nya tetap core resmi Google,
 yang dibuang cuma lapis Electron-nya yang berat.
 
@@ -175,11 +175,11 @@ core profil yang belum selesai login.
 - **Menu Rustivity** (v0.3.4) — label menu bar UI core jadi
   **Rustivity**, item versinya `Rustivity v<versi host> · Core
   <versi core>`, dan dropdown-nya berisi bagian **Fitur
-  Rustivity**: account manager (Ctrl+Shift+A), zoom
-  (Ctrl++/Ctrl+-/Ctrl+0), devlog (Ctrl+Shift+L), cek update,
-  mode hemat RAM, tray + tutup ke tray, self-update GitHub
-  Releases, single-instance, title bar terpadu. Item yang punya
-  aksi host bisa diklik langsung; **Check for Updates** di menu
+  Rustivity** yang isinya hanya item yang bisa diklik dan
+  beraksi: account manager (Ctrl+Shift+A), zoom in/out/reset
+  (Ctrl++/Ctrl+-/Ctrl+0), devlog (Ctrl+Shift+L), toggle mode
+  hemat RAM (berlaku sesudah restart), dan cek update.
+  **Check for Updates** di menu
   itu mengecek update AgyHost dari GitHub Releases. Patch-nya
   hanya menu bar + dropdown, kata Antigravity di conversation/
   settings/terms tidak diubah.

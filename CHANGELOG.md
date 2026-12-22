@@ -1,5 +1,18 @@
 # Changelog AgyHost
 
+## v0.3.5 — 22 Des 2026
+
+- **Menu Fitur Rustivity hanya item klik**: item info yang tidak
+  bisa diklik (Tray + tutup ke tray, Self-update dari GitHub
+  Releases, Single-instance, Title bar terpadu) dibuang dari
+  dropdown menu Rustivity atas permintaan Yoga. Yang tersisa
+  semua beraksi: Account manager, Zoom in/out/reset, Devlog,
+  Mode hemat RAM, Cek update Rustivity.
+- **Mode hemat RAM dari menu**: itemnya sekarang toggle beneran
+  (ipc `settings:toggleLowRam`, sama seperti tray): setting
+  `low_ram` disimpan, centang tray ikut sinkron, ada
+  pemberitahuan berlaku sesudah restart.
+
 ## v0.3.4 — 22 Des 2026
 
 - **Branding Rustivity**: nama tampilan AgyHost sekarang

@@ -87,6 +87,9 @@ enum UserEvent {
     /// Cek update manual dari menu Rustivity di UI core
     /// (ipc update:check); sama seperti tray Cek update.
     CheckUpdate,
+    /// Toggle mode hemat RAM dari menu Rustivity di UI core
+    /// (ipc settings:toggleLowRam); sama seperti tray.
+    ToggleLowRam,
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -642,6 +645,27 @@ impl HostState {
         );
     }
 
+    /// Toggle mode hemat RAM (tray + menu Rustivity): simpan
+    /// setting, sinkronkan centang tray, beri tahu user berlaku
+    /// sesudah restart.
+    fn toggle_low_ram(&mut self) {
+        self.low_ram = !self.low_ram;
+        tray::set_low_ram(self.low_ram);
+        self.save_host_settings();
+        host_log!(
+            "mode hemat RAM: {} (berlaku sesudah restart)",
+            if self.low_ram { "ON" } else { "OFF" }
+        );
+        win::message_box_info(
+            "AgyHost — mode hemat RAM",
+            if self.low_ram {
+                "Mode hemat RAM diaktifkan: GPU WebView2 dimatikan, heap JS dan cache lebih kecil.\n\nRestart AgyHost untuk menerapkannya. Render jadi software; bila UI terasa berat, matikan lagi dari menu Rustivity atau tray."
+            } else {
+                "Mode hemat RAM dimatikan (kembali ke default aman, GPU hidup).\n\nRestart AgyHost untuk menerapkannya."
+            },
+        );
+    }
+
     /// Deteksi Antigravity resmi/core lain yang jalan dengan data
     /// sama (penyebab banner "This conversation is also open in
     /// another app"). Hanya relevan profil default, yang datanya
@@ -993,6 +1017,8 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::DeleteProfile(slug.to_string()));
             } else if body == "update:check" {
                 let _ = ipc_proxy.send_event(UserEvent::CheckUpdate);
+            } else if body == "settings:toggleLowRam" {
+                let _ = ipc_proxy.send_event(UserEvent::ToggleLowRam);
             } else if body == "update:now" {
                 let _ = ipc_proxy.send_event(UserEvent::UpdateNow);
             } else if body == "update:dismiss" {
@@ -1661,6 +1687,10 @@ fn main() {
                         .send_event(UserEvent::UpdateCheckDone(result, true));
                 });
             }
+            Event::UserEvent(UserEvent::ToggleLowRam) => {
+                host_log!("toggle mode hemat RAM dari menu Rustivity");
+                state.toggle_low_ram();
+            }
             Event::UserEvent(UserEvent::UpdateCheckDone(result, manual)) => {
                 let sumber = if manual { "tray" } else { "background" };
                 match result {
@@ -1954,21 +1984,7 @@ fn main() {
                     win::message_box_info("AgyHost — pemakaian RAM", &summary);
                 }
                 tray::TrayAction::ToggleLowRam => {
-                    state.low_ram = !state.low_ram;
-                    tray::set_low_ram(state.low_ram);
-                    state.save_host_settings();
-                    host_log!(
-                        "mode hemat RAM: {} (berlaku sesudah restart)",
-                        if state.low_ram { "ON" } else { "OFF" }
-                    );
-                    win::message_box_info(
-                        "AgyHost — mode hemat RAM",
-                        if state.low_ram {
-                            "Mode hemat RAM diaktifkan: GPU WebView2 dimatikan, heap JS dan cache lebih kecil.\n\nRestart AgyHost untuk menerapkannya. Render jadi software; bila UI terasa berat, matikan lagi dari menu tray."
-                        } else {
-                            "Mode hemat RAM dimatikan (kembali ke default aman, GPU hidup).\n\nRestart AgyHost untuk menerapkannya."
-                        },
-                    );
+                    state.toggle_low_ram();
                 }
                 tray::TrayAction::ToggleIntegratedTitlebar => {
                     state.integrated_titlebar = !state.integrated_titlebar;
