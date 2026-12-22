@@ -593,7 +593,7 @@ pub fn snapshot_allowed(awaiting_login: bool, bound_email: &str, signed_in_email
     if awaiting_login || signed_in_email.is_empty() {
         return false;
     }
-    bound_email.is_empty() || bound_email.eq_ignore_ascii_case(signed_in_email)
+    !bound_email.is_empty() && bound_email.eq_ignore_ascii_case(signed_in_email)
 }
 
 pub fn delete_vault(data_dir: &Path, slug: &str) -> Result<(), String> {
@@ -1244,9 +1244,11 @@ impl AccountVault {
         if self.refresh_token.is_empty() {
             return Err("Vault tidak punya refresh_token maupun token core.".into());
         }
+        // Format oauth2.Token Go yang ditulis core ke
+        // jetski-standalone-oauth-token: access_token kosong +
+        // expiry lampau memaksa core refresh dari refresh_token.
         Ok(format!(
-            "{{\"email\":\"{}\",\"refresh_token\":\"{}\"}}",
-            json_escape(&self.email),
+            "{{\"access_token\":\"\",\"token_type\":\"Bearer\",\"refresh_token\":\"{}\",\"expiry\":\"2000-01-01T00:00:00Z\"}}",
             json_escape(&self.refresh_token)
         )
         .into_bytes())
@@ -1292,7 +1294,22 @@ pub fn parse_import_json(raw: &str) -> Vec<AccountVault> {
         let window_start = at.saturating_sub(3000);
         let window_end = (at + 3000).min(raw.len());
         let window = &raw[window_start..window_end];
-        let email = extract_json_string(window, "email").unwrap_or_default();
+        let email = {
+            let rel_at = at - window_start;
+            let mut best: Option<(usize, String)> = None;
+            let mut scan = 0;
+            while let Some(rel) = window[scan..].find("\"email\"") {
+                let pos = scan + rel;
+                if let Some(v) = extract_json_string(&window[pos..], "email") {
+                    let dist = pos.abs_diff(rel_at);
+                    if best.as_ref().map(|(d, _)| dist < *d).unwrap_or(true) {
+                        best = Some((dist, v));
+                    }
+                }
+                scan = pos + 7;
+            }
+            best.map(|(_, v)| v).unwrap_or_default()
+        };
         let Some(refresh_token) = extract_json_string(&raw[at..], key_name) else {
             break;
         };

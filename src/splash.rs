@@ -312,7 +312,7 @@ yang diganti hanya token-nya, lalu core di-restart.</div>
 {notice_html}
 <div class="section"><div class="section-title">Akun tersimpan</div>
 <div class="profiles">{rows}</div>
-<div class="btn-row"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button><button class="secondary" onclick="window.__agyHostPage.ipc('projects:recover')">Pulihkan Projects</button></div></div>
+<div class="btn-row"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button><button class="secondary" onclick="window.__agyHostPage.ipc('projects:recover')">Pulihkan Projects</button><button class="secondary" onclick="window.__agyHostPage.ipc('profile:repair-binding')">Perbaiki binding</button></div></div>
 <div class="section"><div class="section-title">Tambah akun</div>
 <div class="add-row">
 <input id="agy-new-profile" type="text" maxlength="60" placeholder="Nama akun baru, mis. Akun kedua"
@@ -478,7 +478,7 @@ mod tests {
         assert!(html.contains("margin: auto"));
         assert!(html.contains(">Masuk</button>"));
         assert!(html.contains(">Switch</button>"));
-        assert!(html.contains("klik\nContinue") || html.contains("Continue"));
+        assert!(html.contains("Tambah akun Google"));
         // Default tidak punya tombol hapus: hanya satu tombol hapus.
         assert_eq!(html.matches("__agyHostPage.delProfile(").count(), 1);
         // Namespace anti-bentrok (bug LOQ v0.2.5): tidak ada deklarasi

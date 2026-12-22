@@ -123,6 +123,7 @@ enum UserEvent {
     OAuthDone(Result<oauth::OAuthAccount, String>),
     OAuthListening(u16),
     AuthNoModel,
+    RepairBinding,
     DeleteProfile(String),
     ImportProfiles(String),
     ExportProfiles(String),
@@ -847,12 +848,27 @@ impl HostState {
     fn snapshot_active_token(&mut self, slug: &str) -> Result<bool, String> {
         // Akun baru menunggu login / email signed-in tidak sama
         // dengan email terikat: jangan snapshot token lama ke vault.
-        if slug == self.current.slug
-            && !vault::snapshot_allowed(
-                self.awaiting_login,
-                &self.bound_email,
-                &self.signed_in_email,
-            )
+        // Guard binding ketat semua slug: email UI wajib sama
+        // email akun tujuan (bound_email current, atau email
+        // profil/vault slug lain). Email kosong = tolak snapshot,
+        // inilah akar vault Akun utama tertimpa token akun lain.
+        let target_email = if slug == self.current.slug {
+            self.bound_email.clone()
+        } else {
+            self.store
+                .find(slug)
+                .map(|p| p.email)
+                .filter(|e| !e.is_empty())
+                .or_else(|| {
+                    vault::vault_path(&self.data_dir, slug)
+                        .and_then(|path| {
+                            vault::load_account_vault(&path, vault::dpapi_decrypt).ok()
+                        })
+                        .map(|a| a.email)
+                })
+                .unwrap_or_default()
+        };
+        if !vault::snapshot_allowed(self.awaiting_login, &target_email, &self.signed_in_email)
             && (self.awaiting_login || !self.signed_in_email.is_empty())
         {
             host_log!(
@@ -1434,6 +1450,8 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::SelectProfile(slug.to_string()));
             } else if body == "profile:add-google" {
                 let _ = ipc_proxy.send_event(UserEvent::AddGoogleAccount);
+            } else if body == "profile:repair-binding" {
+                let _ = ipc_proxy.send_event(UserEvent::RepairBinding);
             } else if body == "auth:no-model" {
                 let _ = ipc_proxy.send_event(UserEvent::AuthNoModel);
             } else if let Some(name) = body.strip_prefix("profile:add:") {
@@ -2161,6 +2179,40 @@ fn main() {
                     let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some("Akun ini masuk tapi model tidak siap (No Model Selected) sesudah 1 restart. Loop dihentikan. Coba switch akun lain, tambah akun Google, atau import JSON token yang valid.")));
                 }
             }
+
+            Event::UserEvent(UserEvent::RepairBinding) => {
+                // Perbaiki binding dari email UI: token aktif
+                // disimpan ke akun yang emailnya sama dengan UI,
+                // BUKAN menimpa vault akun current yang salah.
+                if state.signed_in_email.is_empty() || !state.ui_signed_in {
+                    win::message_box_info("Rustivity — perbaiki binding", "Buka UI core sampai email akun tampil dulu, lalu klik Perbaiki binding lagi.");
+                    return;
+                }
+                let email = state.signed_in_email.clone();
+                let target = state.store.profiles.iter().find(|p| p.email.eq_ignore_ascii_case(&email)).cloned();
+                let target = match target {
+                    Some(p) => p,
+                    None => match state.store.add(email.split('@').next().unwrap_or("akun")) {
+                        Ok(mut p) => { p.email = email.clone(); state.store.set_email(&p.slug, &email); p }
+                        Err(e) => { win::message_box("Rustivity — perbaiki binding", &e); return; }
+                    },
+                };
+                // Snapshot langsung ke vault target (bound_email
+                // sementara diset email UI supaya guard lolos).
+                let saved_bound = state.bound_email.clone();
+                state.bound_email = email.clone();
+                let slug = target.slug.clone();
+                let result = state.snapshot_active_token(&slug);
+                state.bound_email = saved_bound;
+                match result {
+                    Ok(true) => {
+                        state.save_store();
+                        sync_tray_accounts(&state);
+                        win::message_box_info("Rustivity — binding diperbaiki", "Token aktif tersimpan ke akun yang emailnya sama dengan UI. Vault akun lain tidak ditimpa.");
+                    }
+                    _ => win::message_box("Rustivity — perbaiki binding", "Token aktif tidak ketemu untuk disimpan. Cek devlog kandidat token."),
+                }
+            }
             Event::UserEvent(UserEvent::ExportProfiles(which)) => {
                 // Export token: konfirmasi keras, dialog simpan,
                 // nilai token tidak pernah masuk log.
@@ -2524,7 +2576,9 @@ fn main() {
                         "PERINGATAN: signed-in UI email tidak sama dengan email terikat akun {}; snapshot dilewati",
                         state.current.slug
                     );
-                    state.signed_in_email = email;
+                    state.signed_in_email = email.clone();
+                    state.ui_signed_in = true;
+                    host_log!("vault akun {} salah binding: email UI beda dari email terikat; snapshot ditolak, pakai Perbaiki binding di account manager", state.current.slug);
                     return;
                 }
                 if !state.ui_signed_in {
