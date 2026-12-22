@@ -532,6 +532,35 @@ pub struct ProcInfo {
     pub pid: u32,
     pub parent_pid: u32,
     pub exe_name: String,
+    /// Working set byte (0 = tidak terbaca). Angka gaya Task
+    /// Manager; halaman shared terhitung di tiap proses.
+    pub working_set_bytes: u64,
+}
+
+/// Working set satu proses; 0 bila gagal dibuka/dibaca.
+#[cfg(windows)]
+fn working_set(pid: u32) -> u64 {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if process.is_null() {
+            return 0;
+        }
+        let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = GetProcessMemoryInfo(process, &mut counters, counters.cb);
+        windows_sys::Win32::Foundation::CloseHandle(process);
+        if ok == 0 {
+            0
+        } else {
+            counters.WorkingSetSize as u64
+        }
+    }
 }
 
 /// Daftar proses berjalan (nama exe saja, tanpa path/argumen).
@@ -560,6 +589,7 @@ pub fn list_processes() -> Vec<ProcInfo> {
                     pid: entry.th32ProcessID,
                     parent_pid: entry.th32ParentProcessID,
                     exe_name: String::from_utf16_lossy(&entry.szExeFile[..name_len]),
+                    working_set_bytes: working_set(entry.th32ProcessID),
                 });
                 if Process32NextW(snapshot, &mut entry) == 0 {
                     break;
@@ -608,16 +638,127 @@ pub fn foreign_antigravity_processes(
         .collect()
 }
 
+fn format_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0).replace('.', ",")
+}
+
+/// Ringkasan RAM host + core + WebView2 untuk menu tray/devlog.
+/// Klasifikasi dari pohon proses: host = pid kita, core = pid core
+/// kita + keturunannya (sidecar), WebView2 = msedgewebview2.exe
+/// keturunan host, sisanya keturunan host = lain-lain. Proses di
+/// luar pohon host tidak dihitung (app resmi bukan beban kita).
+/// Logika murni, bisa di-unit-test tanpa Windows.
+pub fn ram_summary(processes: &[ProcInfo], own_pid: u32, core_pid: Option<u32>) -> String {
+    use std::collections::HashSet;
+    // Keturunan host (termasuk host sendiri).
+    let mut tree: HashSet<u32> = HashSet::from([own_pid]);
+    loop {
+        let before = tree.len();
+        for p in processes {
+            if tree.contains(&p.parent_pid) {
+                tree.insert(p.pid);
+            }
+        }
+        if tree.len() == before {
+            break;
+        }
+    }
+    // Keturunan core (termasuk core sendiri).
+    let mut core_tree: HashSet<u32> = HashSet::new();
+    if let Some(core) = core_pid {
+        core_tree.insert(core);
+        loop {
+            let before = core_tree.len();
+            for p in processes {
+                if core_tree.contains(&p.parent_pid) {
+                    core_tree.insert(p.pid);
+                }
+            }
+            if core_tree.len() == before {
+                break;
+            }
+        }
+    }
+    let (mut host, mut core, mut webview, mut other) = (0u64, 0u64, 0u64, 0u64);
+    let (mut webview_n, mut core_n) = (0usize, 0usize);
+    for p in processes.iter().filter(|p| tree.contains(&p.pid)) {
+        if p.pid == own_pid {
+            host += p.working_set_bytes;
+        } else if core_tree.contains(&p.pid) {
+            core += p.working_set_bytes;
+            core_n += 1;
+        } else if p.exe_name.to_lowercase() == "msedgewebview2.exe" {
+            webview += p.working_set_bytes;
+            webview_n += 1;
+        } else {
+            other += p.working_set_bytes;
+        }
+    }
+    let total = host + core + webview + other;
+    let mut out = format!(
+        "Host Rust (AgyHost.exe): {}\n\
+         Core language_server + sidecar ({core_n} proses): {}\n\
+         WebView2 ({webview_n} proses): {}",
+        format_mb(host),
+        format_mb(core),
+        format_mb(webview)
+    );
+    if other > 0 {
+        out.push_str(&format!("\nProses anak lain: {}", format_mb(other)));
+    }
+    out.push_str(&format!(
+        "\nTotal AgyHost: {}\n\n\
+         Angka working set gaya Task Manager (halaman shared bisa \
+         terhitung dobel). Bandingkan dengan total grup Antigravity \
+         resmi di kondisi yang sama.",
+        format_mb(total)
+    ));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn proc(pid: u32, parent_pid: u32, exe_name: &str) -> ProcInfo {
+        proc_mb(pid, parent_pid, exe_name, 0)
+    }
+
+    fn proc_mb(pid: u32, parent_pid: u32, exe_name: &str, mb: u64) -> ProcInfo {
         ProcInfo {
             pid,
             parent_pid,
             exe_name: exe_name.to_string(),
+            working_set_bytes: mb * 1_048_576,
         }
+    }
+
+    #[test]
+    fn ram_summary_classifies_tree_only() {
+        let processes = vec![
+            proc_mb(100, 1, "AgyHost.exe", 4),
+            proc_mb(200, 100, "language_server.exe", 192),
+            proc_mb(201, 200, "sidecar.exe", 5),
+            proc_mb(300, 100, "msedgewebview2.exe", 227),
+            proc_mb(301, 300, "msedgewebview2.exe", 88),
+            proc_mb(400, 1, "Antigravity.exe", 746), // di luar pohon: abaikan
+            proc_mb(401, 400, "language_server.exe", 192),
+        ];
+        let summary = ram_summary(&processes, 100, Some(200));
+        assert!(
+            summary.contains("Host Rust (AgyHost.exe): 4,0 MB"),
+            "{summary}"
+        );
+        assert!(summary.contains("197,0 MB"), "{summary}");
+        assert!(
+            summary.contains("WebView2 (2 proses): 315,0 MB"),
+            "{summary}"
+        );
+        assert!(summary.contains("Total AgyHost: 516,0 MB"), "{summary}");
+        assert!(!summary.contains("746"), "{summary}");
+        // Tanpa core jalan: core 0, total tetap host+webview.
+        let summary = ram_summary(&processes, 100, None);
+        assert!(summary.contains("Total AgyHost: 324,0 MB"), "{summary}");
     }
 
     #[test]

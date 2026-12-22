@@ -1,5 +1,49 @@
 # Changelog AgyHost
 
+## v0.3.2 — 22 Des 2026
+
+- **Optimasi RAM WebView2** (screenshot Yoga: WebView2 total
+  358,3 MB — renderer 226,6 MB, GPU 87,8 MB, Manager 28,8 MB;
+  host Rust ~3,5 MB + core ~192 MB, total ≈554 MB vs resmi
+  746,1 MB). Default aman: fitur Edge tak terpakai dimatikan
+  (OOUI, SmartScreen, Translate, MediaRouter, sync, component
+  update, optimization hints, autofill server), disk cache 32 MB
+  + media cache 8 MB, heap JS renderer dibatasi 256 MB, crash
+  reporter mati (Crashpad), satu renderer process. GPU tetap
+  hidup di default supaya scroll/animasi tidak pindah ke CPU.
+- **Mode hemat RAM agresif**: toggle tray **Mode hemat RAM** atau
+  flag `--low-ram` (tersimpan `low_ram` di settings, berlaku
+  sesudah restart): `--disable-gpu` (GPU process ~88 MB hilang,
+  render software), heap JS 128 MB, cache lebih kecil, akselerasi
+  video mati. `--disable-software-rasterizer` sengaja tidak
+  dipakai karena digabung `--disable-gpu` bisa menghilangkan
+  jalur raster (halaman kosong); software rasterizer justru
+  pengganti GPU di mode ini. Voice/login tidak disentuh.
+- **Menu tray "Lihat pemakaian RAM"**: ringkasan working set
+  host Rust + core/sidecar + WebView2 + total, gaya Task Manager,
+  juga dicatat ke log host. Proses di luar pohon AgyHost (mis.
+  Antigravity resmi) tidak dihitung.
+- **Fix hapus profil gagal "Access is denied (os error 5)"**:
+  profil aktif yang core-nya jalan dimatikan + ditunggu exit
+  dulu sebelum hapus; hapus di-retry beberapa kali jeda singkat;
+  atribut read-only dibersihkan rekursif; bila folder masih
+  terkunci, di-rename ke `.trash-<slug>-<waktu>` di folder
+  profiles, metadata tetap dihapus, trash dibersihkan otomatis
+  saat start berikutnya, pesan ke user jelas. Penghapusan tetap
+  terkunci persis di dalam folder profiles.
+- **Fix Akun utama badge "Belum login" padahal sudah login**:
+  status login Akun utama kini mengecek beberapa kandidat lokasi
+  file token core (`.gemini`, `.gemini/antigravity`,
+  `.gemini/antigravity-app`, AppData Roaming Antigravity),
+  metadata saja, isi token tidak pernah dibaca. Profil tambahan
+  tetap home profilnya.
+- README angka RAM diperbarui jujur dari screenshot Yoga; total
+  selalu termasuk core, bukan host saja.
+- Tes: tray → Lihat pemakaian RAM, bandingkan Task Manager;
+  aktifkan Mode hemat RAM, restart, cek GPU process WebView2
+  hilang dan UI tetap mulus; hapus profil akun kedua (termasuk
+  saat aktif) harus berhasil; badge Akun utama harus Sudah login.
+
 ## v0.3.1 — 22 Des 2026
 
 - **Zoom Ctrl+ / Ctrl- / Ctrl+0** (permintaan Yoga): Ctrl+=,

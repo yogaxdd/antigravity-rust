@@ -1,6 +1,6 @@
 [package]
 name = "agy-host-rust"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Host Rust ringan pengganti Electron untuk core Antigravity (language_server) dari instalasi resmi"
 license = "MIT"
@@ -23,6 +23,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",

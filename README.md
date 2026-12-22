@@ -207,12 +207,22 @@ Belum terverifikasi end-to-end, anggap eksperimental:
   di-iframe (`X-Frame-Options`), jadi tidak ada jalur iframe
   aman untuk menampilkannya di dalam UI.
 - **Self-update** end-to-end di Windows asli.
-- **RAM total**: host-nya kecil (terlihat ~3,5 MB di Task Manager),
-  tapi total host + core + WebView2 belum diukur resmi dibanding
-  Electron. Jangan percaya klaim ringan sebelum mengukur sendiri:
-  Task Manager → Details → jumlahkan `AgyHost.exe` +
-  `language_server.exe` + `msedgewebview2.exe` milik AgyHost,
-  bandingkan dengan total proses Antigravity resmi di kondisi sama.
+- **RAM total** (angka jujur dari screenshot Task Manager Yoga,
+  22 Des 2026): host Rust ~3,5 MB, core `language_server` ~192 MB,
+  WebView2 total 358,3 MB (renderer Antigravity 226,6 MB, GPU
+  process 87,8 MB, Manager 28,8 MB, utility kecil-kecil). Total
+  AgyHost ≈ **554 MB**, dibanding Antigravity resmi **746,1 MB**
+  (15 proses) di mesin yang sama. Jadi yang dipotong Electron-nya;
+  core Google dan renderer UI tetap makan RAM besar, bukan sulap.
+  Cek sendiri: menu tray **Lihat pemakaian RAM** menampilkan
+  ringkasan host + core + WebView2, atau Task Manager → Details →
+  jumlahkan `AgyHost.exe` + `language_server.exe` +
+  `msedgewebview2.exe` milik AgyHost. Sejak v0.3.2 argumen WebView2
+  hemat aman jadi default (fitur Edge tak terpakai mati, cache +
+  heap JS dibatasi, crash reporter mati); mode agresif
+  **Mode hemat RAM** di tray / flag `--low-ram` mematikan GPU
+  process WebView2 juga (render software, berlaku sesudah restart)
+  buat yang RAM-nya mepet.
 - **Sertifikat loopback**: bila core melayani HTTPS self-signed,
   WebView2 perlu `--ignore-certificate-errors` karena wry belum bisa
   allowlist sertifikat khusus `127.0.0.1`. Navigasi top-level

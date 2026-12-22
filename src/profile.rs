@@ -66,6 +66,63 @@ pub fn token_file_path(data_dir: &Path, slug: &str, real_home: Option<&Path>) ->
     Some(home.join(".gemini").join("jetski-standalone-oauth-token"))
 }
 
+/// Kandidat path file token core untuk satu profil. Profil tambahan:
+/// satu path di home profilnya. Akun utama: core/app resmi versi
+/// berbeda menyimpan token di subfolder .gemini yang berbeda
+/// (root .gemini, antigravity, antigravity-app) atau AppData
+/// Roaming\\Antigravity — screenshot LOQ menunjukkan Akun utama
+/// "Belum login" padahal sudah login karena hanya satu kandidat
+/// yang dicek. Semua hanya metadata, isi tidak pernah dibaca.
+pub fn token_file_candidates(
+    data_dir: &Path,
+    slug: &str,
+    real_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    if let Some(home) = profile_home(data_dir, slug) {
+        return vec![home.join(".gemini").join("jetski-standalone-oauth-token")];
+    }
+    let Some(home) = real_home else {
+        return Vec::new();
+    };
+    let name = "jetski-standalone-oauth-token";
+    vec![
+        home.join(".gemini").join(name),
+        home.join(".gemini").join("antigravity").join(name),
+        home.join(".gemini").join("antigravity-app").join(name),
+        home.join("AppData")
+            .join("Roaming")
+            .join("Antigravity")
+            .join(name),
+        home.join("AppData")
+            .join("Roaming")
+            .join("Antigravity")
+            .join(".gemini")
+            .join(name),
+    ]
+}
+
+/// Status login dari beberapa kandidat: satu saja ada+tidak kosong
+/// = Sudah login. Semua tidak ada = Belum login. Kandidat kosong
+/// (home tidak diketahui) = Unknown, jangan mengklaim.
+pub fn login_status_candidates(candidates: &[PathBuf]) -> LoginStatus {
+    if candidates.is_empty() {
+        return LoginStatus::Unknown;
+    }
+    let mut saw_unknown = false;
+    for path in candidates {
+        match login_status(Some(path)) {
+            LoginStatus::LoggedIn => return LoginStatus::LoggedIn,
+            LoginStatus::Unknown => saw_unknown = true,
+            LoginStatus::NotLoggedIn => {}
+        }
+    }
+    if saw_unknown {
+        LoginStatus::Unknown
+    } else {
+        LoginStatus::NotLoggedIn
+    }
+}
+
 /// Status login dari metadata file token saja (exists + len > 0).
 /// SENGAJA tidak membuka file: isi token bukan urusan host.
 pub fn login_status(token_path: Option<&Path>) -> LoginStatus {
@@ -104,7 +161,7 @@ pub fn account_cards(
         .into_iter()
         .map(|profile| {
             let login =
-                login_status(token_file_path(data_dir, &profile.slug, real_home).as_deref());
+                login_status_candidates(&token_file_candidates(data_dir, &profile.slug, real_home));
             AccountCard {
                 is_current: profile.slug == current_slug,
                 is_last: profile.slug == store.last_profile,
@@ -493,9 +550,77 @@ impl ProfileStore {
     }
 }
 
+/// Hasil hapus folder profil.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    /// Folder benar-benar terhapus.
+    Deleted,
+    /// Folder masih terkunci proses lain (os error 5 di LOQ):
+    /// di-rename ke folder trash di dalam profiles/ dan dibersihkan
+    /// saat start berikutnya. Metadata profil sudah dihapus pemanggil.
+    Trashed(PathBuf),
+}
+
+/// Bersihkan atribut read-only rekursif (file core kadang read-only;
+/// remove_dir_all Windows gagal Access denied karenanya).
+fn clear_readonly_recursive(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    clear_readonly_recursive(&entry.path());
+                }
+            }
+        }
+    }
+}
+
+/// Coba hapus folder beberapa kali jeda singkat (handle proses yang
+/// baru mati kadang belum lepas). true = terhapus/tidak ada.
+fn remove_dir_retry(target: &Path, attempts: u32, delay: std::time::Duration) -> bool {
+    for attempt in 0..attempts.max(1) {
+        if !target.exists() {
+            return true;
+        }
+        clear_readonly_recursive(target);
+        if std::fs::remove_dir_all(target).is_ok() || !target.exists() {
+            return true;
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(delay);
+        }
+    }
+    !target.exists()
+}
+
+/// Nama folder trash unik di dalam profiles/: .trash-<slug>-<epoch>
+/// (+suffix bila bentrok). Murni untuk unit test.
+pub fn trash_dir_name(slug: &str, epoch: u64, exists: impl Fn(&str) -> bool) -> String {
+    let base = format!(".trash-{slug}-{epoch}");
+    if !exists(&base) {
+        return base;
+    }
+    for n in 2..1000 {
+        let candidate = format!("{base}-{n}");
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-x")
+}
+
 /// Hapus folder profil tambahan. Pengaman keras: slug harus valid dan
-/// target harus persis <data_dir>/profiles/<slug> — tidak pernah di luar.
-pub fn delete_profile_dir(data_dir: &Path, slug: &str) -> Result<(), String> {
+/// target harus persis <data_dir>/profiles/<slug> — tidak pernah di
+/// luar. Bila masih terkunci sesudah retry, rename ke .trash-* di
+/// folder profiles yang sama (metadata dihapus pemanggil, trash
+/// dibersihkan cleanup_profile_trash saat start berikutnya).
+pub fn delete_profile_dir(data_dir: &Path, slug: &str) -> Result<DeleteOutcome, String> {
     validate_slug(slug)?;
     let root = profiles_root(data_dir);
     let target = root.join(slug);
@@ -505,16 +630,48 @@ pub fn delete_profile_dir(data_dir: &Path, slug: &str) -> Result<(), String> {
             target.display()
         ));
     }
-    if target.exists() {
-        std::fs::remove_dir_all(&target).map_err(|e| {
-            format!(
-                "Gagal menghapus folder profil {}: {e}\n\
-                 Pastikan tidak ada proses yang memakai folder itu.",
-                target.display()
-            )
-        })?;
+    if !target.exists() {
+        return Ok(DeleteOutcome::Deleted);
     }
-    Ok(())
+    if remove_dir_retry(&target, 5, std::time::Duration::from_millis(200)) {
+        return Ok(DeleteOutcome::Deleted);
+    }
+    // Masih terkunci: rename ke trash di root yang sama. Rename
+    // folder yang file-nya terbuka kadang tetap bisa di Windows
+    // bila handle tidak mengunci direktori induknya.
+    let trash_name = trash_dir_name(slug, now_epoch(), |name| root.join(name).exists());
+    let trash = root.join(&trash_name);
+    match std::fs::rename(&target, &trash) {
+        Ok(()) => Ok(DeleteOutcome::Trashed(trash)),
+        Err(e) => Err(format!(
+            "Gagal menghapus folder profil {}: {e}\n\
+             Folder masih dipakai proses lain. Tutup AgyHost dan \
+             Antigravity resmi, lalu hapus folder itu manual.",
+            target.display()
+        )),
+    }
+}
+
+/// Bersihkan folder .trash-* sisa hapus profil yang terkunci,
+/// dipanggil saat start. Hanya entri .trash-* persis di dalam
+/// profiles/ yang disentuh. Mengembalikan jumlah yang terhapus.
+pub fn cleanup_profile_trash(data_dir: &Path) -> usize {
+    let root = profiles_root(data_dir);
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if name.starts_with(".trash-")
+            && path.parent() == Some(root.as_path())
+            && remove_dir_retry(&path, 3, std::time::Duration::from_millis(100))
+        {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -682,6 +839,85 @@ mod tests {
         assert_eq!(cards[1].login, LoginStatus::LoggedIn);
         assert!(cards[1].is_current && cards[1].is_last);
         assert_eq!(cards[1].login.label(), "Sudah login");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn default_login_candidates_cover_official_locations() {
+        let base = std::env::temp_dir().join(format!(
+            "agyhost-cand-{}-{}",
+            std::process::id(),
+            now_epoch()
+        ));
+        let data = base.join("data");
+        let real_home = base.join("real-home");
+        let candidates = token_file_candidates(&data, DEFAULT_SLUG, Some(&real_home));
+        assert!(candidates.len() >= 4, "{candidates:?}");
+        assert!(candidates
+            .iter()
+            .all(|p| p.ends_with("jetski-standalone-oauth-token")));
+        // Belum ada satu pun: belum login.
+        assert_eq!(
+            login_status_candidates(&candidates),
+            LoginStatus::NotLoggedIn
+        );
+        // Token hanya di kandidat antigravity-app: tetap Sudah login
+        // (bug screenshot: Akun utama dibilang Belum login).
+        let alt = real_home
+            .join(".gemini")
+            .join("antigravity-app")
+            .join("jetski-standalone-oauth-token");
+        std::fs::create_dir_all(alt.parent().unwrap()).unwrap();
+        std::fs::write(&alt, b"dummy").unwrap();
+        assert_eq!(login_status_candidates(&candidates), LoginStatus::LoggedIn);
+        // Home tidak diketahui: Unknown, bukan Belum login.
+        assert!(token_file_candidates(&data, DEFAULT_SLUG, None).is_empty());
+        assert_eq!(login_status_candidates(&[]), LoginStatus::Unknown);
+        // Profil tambahan: satu kandidat di home profilnya saja.
+        let extra = token_file_candidates(&data, "akun-2", Some(&real_home));
+        assert_eq!(extra.len(), 1);
+        assert!(extra[0].to_string_lossy().contains("akun-2"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn delete_profile_retry_readonly_and_trash_cleanup() {
+        let base = std::env::temp_dir().join(format!(
+            "agyhost-del-{}-{}",
+            std::process::id(),
+            now_epoch()
+        ));
+        let data = base.join("data");
+        let target = profiles_root(&data).join("akun-2");
+        std::fs::create_dir_all(target.join("home").join(".gemini")).unwrap();
+        let file = target.join("home").join(".gemini").join("state.db");
+        std::fs::write(&file, b"x").unwrap();
+        // File read-only tidak boleh menggagalkan hapus.
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&file, perms).unwrap();
+        assert_eq!(
+            delete_profile_dir(&data, "akun-2").unwrap(),
+            DeleteOutcome::Deleted
+        );
+        assert!(!target.exists());
+        // Slug berbahaya/default ditolak, tidak menyentuh luar profiles.
+        assert!(delete_profile_dir(&data, DEFAULT_SLUG).is_err());
+        assert!(delete_profile_dir(&data, "../evil").is_err());
+        // Trash: nama unik + cleanup hanya .trash-* di profiles.
+        assert_eq!(trash_dir_name("akun-2", 42, |_| false), ".trash-akun-2-42");
+        assert_eq!(
+            trash_dir_name("akun-2", 42, |n| n == ".trash-akun-2-42"),
+            ".trash-akun-2-42-2"
+        );
+        let trash = profiles_root(&data).join(".trash-akun-2-42");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::write(trash.join("sisa.txt"), b"x").unwrap();
+        let keep = profiles_root(&data).join("akun-3");
+        std::fs::create_dir_all(&keep).unwrap();
+        assert_eq!(cleanup_profile_trash(&data), 1);
+        assert!(!trash.exists());
+        assert!(keep.exists(), "folder profil asli tidak ikut terhapus");
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -30,6 +30,8 @@ pub enum TrayAction {
     OpenDevTools,
     ToggleCloseToTray,
     ToggleIntegratedTitlebar,
+    ShowRam,
+    ToggleLowRam,
     Quit,
 }
 
@@ -38,6 +40,7 @@ type Callback = Box<dyn Fn(TrayAction) + Send + Sync>;
 static CALLBACK: OnceLock<Mutex<Option<Callback>>> = OnceLock::new();
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static INTEGRATED_TITLEBAR: AtomicBool = AtomicBool::new(true);
+static LOW_RAM: AtomicBool = AtomicBool::new(false);
 static ACCOUNTS: OnceLock<Mutex<Vec<TrayAccount>>> = OnceLock::new();
 
 /// Satu akun di submenu tray "Ganti akun".
@@ -124,6 +127,15 @@ pub fn integrated_titlebar() -> bool {
     INTEGRATED_TITLEBAR.load(Ordering::Relaxed)
 }
 
+/// Perbarui centang menu "Mode hemat RAM" (berlaku sesudah restart).
+pub fn set_low_ram(enabled: bool) {
+    LOW_RAM.store(enabled, Ordering::Relaxed);
+}
+
+pub fn low_ram() -> bool {
+    LOW_RAM.load(Ordering::Relaxed)
+}
+
 #[cfg(windows)]
 pub struct Tray {
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -143,9 +155,11 @@ pub fn install(
     callback: impl Fn(TrayAction) + Send + Sync + 'static,
     close_to_tray: bool,
     integrated_titlebar: bool,
+    low_ram: bool,
 ) -> Option<Tray> {
     set_close_to_tray(close_to_tray);
     set_integrated_titlebar(integrated_titlebar);
+    set_low_ram(low_ram);
     let slot = CALLBACK.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = slot.lock() {
         *guard = Some(Box::new(callback));
@@ -172,7 +186,7 @@ mod imp {
 mod imp {
     use super::{
         account_menu_items, account_slug_for_id, accounts, close_to_tray, emit,
-        integrated_titlebar, Tray, TrayAction,
+        integrated_titlebar, low_ram, Tray, TrayAction,
     };
     use crate::host_log;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -201,6 +215,8 @@ mod imp {
     const ID_HOST_LOG: usize = 1008;
     const ID_DEVTOOLS: usize = 1009;
     const ID_TOGGLE_TITLEBAR: usize = 1010;
+    const ID_SHOW_RAM: usize = 1011;
+    const ID_TOGGLE_LOW_RAM: usize = 1012;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -279,6 +295,7 @@ mod imp {
         append(menu, ID_INSTALL_CLI, "Pasang perintah antigravity", false);
         append(menu, ID_HOST_LOG, "Buka log host", false);
         append(menu, ID_DEVTOOLS, "DevTools", false);
+        append(menu, ID_SHOW_RAM, "Lihat pemakaian RAM", false);
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         append(menu, ID_TOGGLE_CLOSE, "Tutup ke tray", close_to_tray());
         append(
@@ -287,6 +304,7 @@ mod imp {
             "Title bar terpadu",
             integrated_titlebar(),
         );
+        append(menu, ID_TOGGLE_LOW_RAM, "Mode hemat RAM", low_ram());
         append(menu, ID_QUIT, "Keluar", false);
         let mut point = POINT { x: 0, y: 0 };
         GetCursorPos(&mut point);
@@ -333,6 +351,8 @@ mod imp {
                     ID_DEVTOOLS => Some(TrayAction::OpenDevTools),
                     ID_TOGGLE_CLOSE => Some(TrayAction::ToggleCloseToTray),
                     ID_TOGGLE_TITLEBAR => Some(TrayAction::ToggleIntegratedTitlebar),
+                    ID_SHOW_RAM => Some(TrayAction::ShowRam),
+                    ID_TOGGLE_LOW_RAM => Some(TrayAction::ToggleLowRam),
                     ID_QUIT => Some(TrayAction::Quit),
                     _ => account_slug_for_id(&accounts(), id).map(TrayAction::SwitchTo),
                 };

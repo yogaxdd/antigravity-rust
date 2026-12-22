@@ -41,6 +41,12 @@
 //! dan deteksi Antigravity resmi/core asing dengan data sama ->
 //! peringatan banner konflik conversation, tanpa membunuh proses
 //! user.
+//!
+//! v0.3.2: optimasi RAM WebView2 — argumen browser hemat yang aman
+//! sebagai default (fitur Edge tak terpakai dimatikan, cache dibatasi,
+//! heap JS dibatasi wajar, crash reporter mati), mode agresif
+//! --low-ram / toggle tray (GPU process dimatikan), dan ringkasan
+//! RAM host+core+WebView2 dari menu tray.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -108,6 +114,7 @@ struct Args {
     check_update: bool,
     install_cli: bool,
     native_titlebar: bool,
+    low_ram: bool,
 }
 
 const HELP: &str = concat!(
@@ -125,7 +132,9 @@ Opsi:\n\
 \x20 --install-cli          pasang perintah `antigravity` + `agyhost` ke PATH user\n\
 \x20 --devtools             aktifkan devtools WebView2\n\
 \x20 --native-titlebar      title bar Windows bawaan (default: terpadu\n\
-\x20                        frameless sebaris menu bar UI)\n\n\
+\x20                        frameless sebaris menu bar UI)\n\
+\x20 --low-ram              mode hemat RAM agresif: GPU WebView2 mati,\n\
+\x20                        heap JS + cache lebih kecil (render software)\n\n\
 Fast switch account: Ctrl+Shift+A di UI, atau pemilih profil saat start\n\
 bila ada lebih dari satu profil. ZIP ini tidak berisi language_server;\n\
 bila core belum ada, first-run menawarkan unduh installer resmi dari\n\
@@ -153,6 +162,7 @@ fn parse_args_from(raw: impl Iterator<Item = String>) -> Result<Args, String> {
         check_update: false,
         install_cli: false,
         native_titlebar: false,
+        low_ram: false,
     };
     let mut iter = raw;
     while let Some(arg) = iter.next() {
@@ -191,6 +201,7 @@ fn parse_args_from(raw: impl Iterator<Item = String>) -> Result<Args, String> {
             "--install-cli" => args.install_cli = true,
             "--devtools" => args.devtools = true,
             "--native-titlebar" => args.native_titlebar = true,
+            "--low-ram" => args.low_ram = true,
             "--help" | "-h" => return Err(HELP.to_string()),
             other => {
                 return Err(format!(
@@ -219,6 +230,7 @@ struct HostSettings {
     close_to_tray: bool,
     integrated_titlebar: bool,
     zoom_percent: u32,
+    low_ram: bool,
 }
 
 pub const ZOOM_MIN: u32 = 50;
@@ -254,13 +266,18 @@ fn load_settings(data_dir: &std::path::Path) -> HostSettings {
         close_to_tray: parse_bool_setting(&raw, "close_to_tray"),
         integrated_titlebar: parse_bool_setting(&raw, "integrated_titlebar"),
         zoom_percent: parse_zoom_setting(&raw),
+        low_ram: parse_bool_setting_default(&raw, "low_ram", false),
     }
 }
 
 fn parse_bool_setting(raw: &str, key: &str) -> bool {
+    parse_bool_setting_default(raw, key, true)
+}
+
+fn parse_bool_setting_default(raw: &str, key: &str, default: bool) -> bool {
     let needle = format!("\"{key}\"");
     let Some(pos) = raw.find(&needle) else {
-        return true;
+        return default;
     };
     let rest = raw[pos..].trim_start_matches(|c: char| c != ':');
     let rest = rest.trim_start_matches(':').trim_start();
@@ -270,14 +287,61 @@ fn parse_bool_setting(raw: &str, key: &str) -> bool {
 fn save_settings(data_dir: &std::path::Path, settings: HostSettings) {
     let _ = std::fs::create_dir_all(data_dir);
     let body = format!(
-        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}, \"zoom_percent\": {}}}\n",
+        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}, \"zoom_percent\": {}, \"low_ram\": {}}}\n",
         settings.close_to_tray,
         settings.integrated_titlebar,
-        zoom_clamp(settings.zoom_percent)
+        zoom_clamp(settings.zoom_percent),
+        settings.low_ram
     );
     if let Err(e) = std::fs::write(data_dir.join("settings.json"), body) {
         host_log!("PERINGATAN: gagal menyimpan settings.json: {e}");
     }
+}
+
+/// Argumen WebView2 hemat RAM (v0.3.2).
+///
+/// Default (aman): matikan fitur Edge yang tidak dipakai UI lokal ini
+/// (OOUI PDF/Office, SmartScreen, Translate, MediaRouter, sync,
+/// component update, optimization hints, autofill server), batasi
+/// disk/media cache, batasi heap JS renderer ke 256 MB (renderer
+/// terukur ~227 MB di LOQ Yoga; cap memaksa GC lebih rajin tanpa
+/// mengubah perilaku), matikan crash reporter (proses Crashpad
+/// ~2,3 MB), satu renderer process. GPU TETAP hidup di default:
+/// GPU process ~88 MB memang kandidat besar, tapi mematikannya
+/// memindahkan compositing ke CPU dan bisa bikin scroll/animasi
+/// UI berat di laptop tanpa GPU diskrit aktif.
+///
+/// Mode low_ram (agresif, opt-in --low-ram / toggle tray, restart):
+/// tambah --disable-gpu (GPU process hilang, render software),
+/// heap 128 MB, cache lebih kecil, video decode/encode akselerasi
+/// mati. --disable-software-rasterizer SENGAJA tidak dipakai:
+/// digabung --disable-gpu ia bisa menghilangkan jalur raster sama
+/// sekali (halaman kosong) di sebagian driver; software rasterizer
+/// justru yang menggantikan GPU di mode ini.
+fn browser_args(low_ram: bool) -> String {
+    let mut args = String::from(
+        "--ignore-certificate-errors \
+         --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,InterestFeedContentSuggestions \
+         --autoplay-policy=no-user-gesture-required \
+         --disable-crash-reporter --noerrdialogs \
+         --disable-component-update --disable-sync \
+         --disable-background-networking \
+         --renderer-process-limit=1",
+    );
+    if low_ram {
+        args.push_str(
+            " --disable-gpu --disable-accelerated-video-decode \
+             --disable-accelerated-video-encode \
+             --disk-cache-size=16777216 --media-cache-size=4194304 \
+             --js-flags=--max-old-space-size=128",
+        );
+    } else {
+        args.push_str(
+            " --disk-cache-size=33554432 --media-cache-size=8388608 \
+             --js-flags=--max-old-space-size=256",
+        );
+    }
+    args
 }
 
 fn fatal(message: &str) -> ! {
@@ -361,9 +425,11 @@ fn sync_tray_accounts(state: &HostState) {
 
 /// Status login profil tertentu (metadata token saja).
 fn login_status_of(state: &HostState, slug: &str) -> profile::LoginStatus {
-    profile::login_status(
-        profile::token_file_path(&state.data_dir, slug, real_home().as_deref()).as_deref(),
-    )
+    profile::login_status_candidates(&profile::token_file_candidates(
+        &state.data_dir,
+        slug,
+        real_home().as_deref(),
+    ))
 }
 
 /// Decode persen-encoding sederhana untuk nama profil dari IPC splash.
@@ -548,6 +614,7 @@ struct HostState {
     close_to_tray: bool,
     integrated_titlebar: bool,
     zoom_percent: u32,
+    low_ram: bool,
     /// Peringatan core/app asing dengan data sama (banner konflik
     /// conversation); None = bersih. Diperbarui sebelum tiap spawn.
     conflict_warning: Option<String>,
@@ -567,6 +634,7 @@ impl HostState {
                 close_to_tray: self.close_to_tray,
                 integrated_titlebar: self.integrated_titlebar,
                 zoom_percent: self.zoom_percent,
+                low_ram: self.low_ram,
             },
         );
     }
@@ -690,6 +758,12 @@ fn main() {
         Ok(args) => args,
         Err(message) => fatal(&message),
     };
+
+    // Bersihkan trash hapus profil yang kemarin terkunci.
+    let trashed = profile::cleanup_profile_trash(&data_dir);
+    if trashed > 0 {
+        host_log!("{trashed} folder trash profil lama dibersihkan");
+    }
 
     let store = profile::load_store(&data_dir);
 
@@ -820,6 +894,7 @@ fn main() {
         close_to_tray: host_settings.close_to_tray,
         integrated_titlebar: !args.native_titlebar && host_settings.integrated_titlebar,
         zoom_percent: host_settings.zoom_percent,
+        low_ram: args.low_ram || host_settings.low_ram,
         conflict_warning: None,
     };
     state.refresh_version(args.ide_version_override.as_deref());
@@ -982,10 +1057,14 @@ fn main() {
     // Lihat README "Risiko sertifikat loopback": argumen harus ditentukan
     // sebelum skema core diketahui; navigasi dikunci ke origin probe.
     #[cfg(windows)]
-    let builder = builder.with_additional_browser_args(
-        "--ignore-certificate-errors \
-         --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-         --autoplay-policy=no-user-gesture-required",
+    let builder = builder.with_additional_browser_args(browser_args(state.low_ram));
+    host_log!(
+        "mode hemat RAM: {}",
+        if state.low_ram {
+            "ON (GPU WebView2 mati, heap 128 MB)"
+        } else {
+            "default aman (GPU hidup, heap 256 MB)"
+        }
     );
 
     let webview = match builder.build(&window) {
@@ -1047,6 +1126,7 @@ fn main() {
         },
         state.close_to_tray,
         state.integrated_titlebar,
+        state.low_ram,
     );
     if tray_icon.is_none() {
         host_log!("tray tidak tersedia; tutup jendela = keluar seperti biasa");
@@ -1428,18 +1508,44 @@ fn main() {
             },
             Event::UserEvent(UserEvent::DeleteProfile(slug)) => {
                 // Konfirmasi eksplisit sudah di UI (confirm dialog).
+                // Profil aktif yang core-nya jalan: matikan core +
+                // tunggu exit dulu, kalau tidak foldernya terkunci
+                // (Access is denied os error 5 di LOQ).
+                if state.current.slug == slug && state.running.is_some() {
+                    host_log!("hapus profil aktif {slug}: mematikan core dulu");
+                    state.stop_core(&allowed);
+                    state.generation += 1;
+                    if let Some(default) = state.store.find(profile::DEFAULT_SLUG) {
+                        state.current = default;
+                    }
+                }
                 match state.store.remove(&slug) {
                     Ok(removed) => {
                         host_log!("menghapus profil {} [{}]", removed.name, removed.slug);
                         state.save_store();
                         sync_tray_accounts(&state);
                         match profile::delete_profile_dir(&state.data_dir, &slug) {
-                            Ok(()) => {
+                            Ok(profile::DeleteOutcome::Deleted) => {
                                 let _ = webview.load_html(&splash::picker_html(
                                     &account_cards(&state),
                                     Some(&format!(
                                         "Profil \"{}\" sudah dihapus beserta token+datanya.",
                                         removed.name
+                                    )),
+                                ));
+                            }
+                            Ok(profile::DeleteOutcome::Trashed(trash)) => {
+                                host_log!(
+                                    "folder profil {} masih terkunci; di-rename ke {} untuk dibersihkan start berikutnya",
+                                    slug,
+                                    trash.display()
+                                );
+                                let _ = webview.load_html(&splash::picker_html(
+                                    &account_cards(&state),
+                                    Some(&format!(
+                                        "Profil \"{}\" sudah dihapus dari daftar. Folder datanya masih terkunci proses lain, jadi dipindah ke {} dan dibersihkan otomatis saat AgyHost dibuka lagi.",
+                                        removed.name,
+                                        trash.display()
                                     )),
                                 ));
                             }
@@ -1817,6 +1923,36 @@ fn main() {
                         if state.close_to_tray { "ON" } else { "OFF" }
                     );
                 }
+                tray::TrayAction::ShowRam => {
+                    let core_pid = state
+                        .running
+                        .as_ref()
+                        .map(|core| core.lock().unwrap().child.id());
+                    let summary = win::ram_summary(
+                        &win::list_processes(),
+                        std::process::id(),
+                        core_pid,
+                    );
+                    host_log!("ringkasan RAM:\n{summary}");
+                    win::message_box_info("AgyHost — pemakaian RAM", &summary);
+                }
+                tray::TrayAction::ToggleLowRam => {
+                    state.low_ram = !state.low_ram;
+                    tray::set_low_ram(state.low_ram);
+                    state.save_host_settings();
+                    host_log!(
+                        "mode hemat RAM: {} (berlaku sesudah restart)",
+                        if state.low_ram { "ON" } else { "OFF" }
+                    );
+                    win::message_box_info(
+                        "AgyHost — mode hemat RAM",
+                        if state.low_ram {
+                            "Mode hemat RAM diaktifkan: GPU WebView2 dimatikan, heap JS dan cache lebih kecil.\n\nRestart AgyHost untuk menerapkannya. Render jadi software; bila UI terasa berat, matikan lagi dari menu tray."
+                        } else {
+                            "Mode hemat RAM dimatikan (kembali ke default aman, GPU hidup).\n\nRestart AgyHost untuk menerapkannya."
+                        },
+                    );
+                }
                 tray::TrayAction::ToggleIntegratedTitlebar => {
                     state.integrated_titlebar = !state.integrated_titlebar;
                     tray::set_integrated_titlebar(state.integrated_titlebar);
@@ -1902,6 +2038,47 @@ mod tests {
         assert_eq!(parse_zoom_setting("{\"zoom_percent\": 130}"), 130);
         assert_eq!(parse_zoom_setting("{\"zoom_percent\": 999}"), 200);
         assert_eq!(parse_zoom_setting("{\"zoom_percent\": \"x\"}"), 100);
+    }
+
+    #[test]
+    fn browser_args_default_keeps_gpu_low_ram_disables_it() {
+        let default = browser_args(false);
+        assert!(default.contains("--ignore-certificate-errors"));
+        assert!(default.contains("--disable-crash-reporter"));
+        assert!(default.contains("--max-old-space-size=256"));
+        assert!(
+            !default.contains("--disable-gpu"),
+            "default GPU tetap hidup"
+        );
+        let low = browser_args(true);
+        assert!(low.contains("--disable-gpu"));
+        assert!(low.contains("--max-old-space-size=128"));
+        assert!(
+            !low.contains("--disable-software-rasterizer"),
+            "software rasterizer adalah pengganti GPU, jangan dimatikan"
+        );
+        // Fitur voice/login tidak disentuh argumen hemat.
+        for args in [&default, &low] {
+            assert!(!args.contains("disable-audio"));
+            assert!(!args.contains("mute-audio"));
+        }
+    }
+
+    #[test]
+    fn low_ram_setting_and_flag() {
+        assert!(!parse_bool_setting_default("", "low_ram", false));
+        assert!(parse_bool_setting_default(
+            "{\"low_ram\": true}",
+            "low_ram",
+            false
+        ));
+        assert!(!parse_bool_setting_default(
+            "{\"low_ram\": false}",
+            "low_ram",
+            false
+        ));
+        let args = parse_args_from(["--low-ram".to_string()].into_iter()).unwrap();
+        assert!(args.low_ram);
     }
 
     #[test]
