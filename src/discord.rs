@@ -212,7 +212,7 @@ mod tests {
         );
         assert!(payload.contains("Get Rustivity"), "{payload}");
         assert!(
-            payload.contains("\"state\":\"Akun utama · v0.3.7\""),
+            payload.contains("\"state\":\"Gemini Hydrogen Low\""),
             "{payload}"
         );
         assert!(
