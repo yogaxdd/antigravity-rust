@@ -467,15 +467,23 @@ fn js_escape(raw: &str) -> String {
 pub fn show_update_banner_js(version: &str) -> String {
     format!(
         r#"(function(){{
+  // Sudah di-dismiss user di halaman ini: jangan hidupkan lagi
+  // (timer berkala host tidak boleh menimpa pilihan user).
+  if(window.__agyUpdateDismissed==='{version}'){{return;}}
   var old=document.getElementById('agy-update-banner');
-  if(old){{old.style.display='block';return;}}
+  if(old){{return;}}
   var d=document.createElement('div');
   d.id='agy-update-banner';
-  d.style.cssText='position:fixed;right:18px;bottom:18px;z-index:2147483647;'
+  // Banner kecil pojok kanan bawah saja, BUKAN overlay full-screen:
+  // pointer-events hanya di banner itu sendiri, halaman di
+  // bawahnya tetap bisa diklik/drag (bug LOQ v0.3.4).
+  d.style.cssText='position:fixed;right:18px;bottom:52px;z-index:2147483647;'
     +'background:#2b0306;color:#fff5f0;border:1px solid rgba(255,140,90,.5);border-radius:14px;'
     +'padding:14px 16px;font-family:"Segoe UI",system-ui,sans-serif;font-size:13.5px;'
-    +'box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:340px;text-align:left';
-  d.innerHTML='<div id="agy-update-text" style="margin-bottom:10px;line-height:1.45">'
+    +'box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:340px;text-align:left;pointer-events:auto';
+  d.innerHTML='<button id="agy-update-close" title="Tutup" style="float:right;background:transparent;'
+    +'color:#ffd9c9;border:0;font-size:16px;line-height:1;cursor:pointer;padding:0 0 6px 10px">&times;</button>'
+    +'<div id="agy-update-text" style="margin-bottom:10px;line-height:1.45">'
     +'AgyHost v{version} tersedia.</div>'
     +'<button id="agy-update-now" style="background:#f77f00;color:#2b0306;border:0;'
     +'border-radius:999px;padding:7px 16px;font-weight:600;cursor:pointer;margin-right:8px">'
@@ -484,20 +492,28 @@ pub fn show_update_banner_js(version: &str) -> String {
     +'border:1px solid rgba(255,140,90,.5);border-radius:999px;padding:7px 16px;cursor:pointer">Nanti</button>';
   document.body.appendChild(d);
   function agyIpc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
+  function dismiss(){{
+    // Elemen DIHAPUS total (bukan display:none) + flag per versi,
+    // jadi tidak ada layer sisa yang menelan klik/drag dan banner
+    // tidak muncul lagi berkala di sesi/halaman yang sama.
+    window.__agyUpdateDismissed='{version}';
+    d.remove();
+    agyIpc('update:dismiss');
+  }}
   document.getElementById('agy-update-now').onclick=function(){{
     this.disabled=true;this.textContent='Mengunduh…';
     document.getElementById('agy-update-later').style.display='none';
     agyIpc('update:now');
   }};
-  document.getElementById('agy-update-later').onclick=function(){{
-    d.style.display='none';agyIpc('update:dismiss');
-  }};
+  document.getElementById('agy-update-later').onclick=dismiss;
+  document.getElementById('agy-update-close').onclick=dismiss;
 }})();"#,
         version = js_escape(version)
     )
 }
 
 /// JS memperbarui teks banner selama update berjalan (progres %).
+/// Banner yang sudah ditutup user tidak dihidupkan lagi.
 pub fn set_update_status_js(status: &str) -> String {
     format!(
         "(function(){{var el=document.getElementById('agy-update-text'); if(el){{el.textContent=\"{}\";}}}})();",
@@ -506,22 +522,35 @@ pub fn set_update_status_js(status: &str) -> String {
 }
 
 /// JS banner mode error: teks error + tombol buka halaman Releases.
+/// Selalu bisa ditutup (Tutup/X menghapus elemen total).
 pub fn show_update_error_js(message: &str) -> String {
     format!(
         r#"(function(){{
   var d=document.getElementById('agy-update-banner');
-  if(!d){{return;}}
+  if(!d){{
+    d=document.createElement('div');
+    d.id='agy-update-banner';
+    d.style.cssText='position:fixed;right:18px;bottom:52px;z-index:2147483647;'
+      +'background:#2b0306;color:#fff5f0;border:1px solid rgba(255,140,90,.5);border-radius:14px;'
+      +'padding:14px 16px;font-family:"Segoe UI",system-ui,sans-serif;font-size:13.5px;'
+      +'box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:340px;text-align:left;pointer-events:auto';
+    document.body.appendChild(d);
+  }}
   d.style.display='block';
-  d.innerHTML='<div style="margin-bottom:10px;line-height:1.45;white-space:pre-wrap"></div>'
+  d.innerHTML='<button id="agy-update-x" title="Tutup" style="float:right;background:transparent;'
+    +'color:#ffd9c9;border:0;font-size:16px;line-height:1;cursor:pointer;padding:0 0 6px 10px">&times;</button>'
+    +'<div style="margin-bottom:10px;line-height:1.45;white-space:pre-wrap"></div>'
     +'<button id="agy-update-open" style="background:#f77f00;color:#2b0306;border:0;'
     +'border-radius:999px;padding:7px 16px;font-weight:600;cursor:pointer;margin-right:8px">'
     +'Buka halaman Releases</button>'
     +'<button id="agy-update-close" style="background:rgba(109,8,16,.8);color:#fff5f0;'
     +'border:1px solid rgba(255,140,90,.5);border-radius:999px;padding:7px 16px;cursor:pointer">Tutup</button>';
-  d.firstChild.textContent="{message}";
+  d.children[1].textContent="{message}";
   function agyIpc(m){{try{{window.ipc.postMessage(m)}}catch(e){{}}}}
+  function dismiss(){{window.__agyUpdateDismissed='error';d.remove();agyIpc('update:dismiss');}}
   document.getElementById('agy-update-open').onclick=function(){{agyIpc('update:openReleases');}};
-  document.getElementById('agy-update-close').onclick=function(){{d.style.display='none';agyIpc('update:dismiss');}};
+  document.getElementById('agy-update-close').onclick=dismiss;
+  document.getElementById('agy-update-x').onclick=dismiss;
 }})();"#,
         message = js_escape(message)
     )
@@ -537,8 +566,16 @@ mod update_banner_tests {
         assert!(js.contains("Update sekarang"));
         assert!(js.contains("update:now"));
         assert!(js.contains("update:dismiss"));
+        // Banner wajib bisa ditutup dan benar-benar hilang:
+        // tombol Nanti + X, elemen di-remove, flag dismiss per versi
+        // supaya timer berkala tidak menghidupkannya lagi.
+        assert!(js.contains("agy-update-close"));
+        assert!(js.contains("d.remove()"));
+        assert!(js.contains("__agyUpdateDismissed"));
+        assert!(!js.contains("display='none';agyIpc('update:dismiss')"));
         let err = show_update_error_js("gagal \"x\"");
         assert!(err.contains("Buka halaman Releases"));
         assert!(err.contains("update:openReleases"));
+        assert!(err.contains("d.remove()"));
     }
 }

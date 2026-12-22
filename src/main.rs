@@ -431,11 +431,7 @@ fn sync_tray_accounts(state: &HostState) {
 
 /// Status login profil tertentu (metadata token saja).
 fn login_status_of(state: &HostState, slug: &str) -> profile::LoginStatus {
-    profile::login_status_candidates(&profile::token_file_candidates(
-        &state.data_dir,
-        slug,
-        real_home().as_deref(),
-    ))
+    profile::login_status_for(&state.data_dir, slug, real_home().as_deref())
 }
 
 /// Decode persen-encoding sederhana untuk nama profil dari IPC splash.

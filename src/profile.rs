@@ -98,6 +98,15 @@ pub fn token_file_candidates(
             .join("Antigravity")
             .join(".gemini")
             .join(name),
+        home.join("AppData")
+            .join("Local")
+            .join("Antigravity")
+            .join(name),
+        home.join("AppData")
+            .join("Local")
+            .join("Antigravity")
+            .join(".gemini")
+            .join(name),
     ]
 }
 
@@ -120,6 +129,20 @@ pub fn login_status_candidates(candidates: &[PathBuf]) -> LoginStatus {
         LoginStatus::Unknown
     } else {
         LoginStatus::NotLoggedIn
+    }
+}
+
+/// Status login satu profil. Profil tambahan: home-nya diketahui
+/// persis, token tidak ada = Belum login. Akun utama: lokasi token
+/// core/app resmi bisa di luar kandidat yang kita tahu (core bisa
+/// signed_in lewat jalur lain), jadi tidak ketemu = Unknown,
+/// BUKAN "Belum login" (badge bohong di screenshot LOQ).
+pub fn login_status_for(data_dir: &Path, slug: &str, real_home: Option<&Path>) -> LoginStatus {
+    let status = login_status_candidates(&token_file_candidates(data_dir, slug, real_home));
+    if slug == DEFAULT_SLUG && status == LoginStatus::NotLoggedIn {
+        LoginStatus::Unknown
+    } else {
+        status
     }
 }
 
@@ -160,8 +183,7 @@ pub fn account_cards(
         .all_profiles()
         .into_iter()
         .map(|profile| {
-            let login =
-                login_status_candidates(&token_file_candidates(data_dir, &profile.slug, real_home));
+            let login = login_status_for(data_dir, &profile.slug, real_home);
             AccountCard {
                 is_current: profile.slug == current_slug,
                 is_last: profile.slug == store.last_profile,

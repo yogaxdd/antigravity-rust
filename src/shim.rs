@@ -331,6 +331,23 @@ pub fn build_shim(config: &ShimConfig) -> String {
   var __agyStorageCallbacks = [];
   var __agyStorageReady = false;
   var __agyStorageWaiters = [];
+  // Origin opaque (splash/pemilih inline about:blank, origin=null):
+  // menyentuh window.localStorage melempar SecurityError (devlog LOQ
+  // v0.3.4). Mirror/migrasi localStorage HANYA di origin loopback
+  // core; di halaman inline jangan sentuh localStorage/Storage
+  // sama sekali supaya script pemilih akun tidak ikut mati.
+  var __agyIsCoreOrigin = (function () {{
+    try {{
+      var loc = window.location;
+      return (loc.protocol === "http:" || loc.protocol === "https:") &&
+        (loc.hostname === "127.0.0.1" || loc.hostname === "localhost") &&
+        !!loc.port;
+    }} catch (e) {{ return false; }}
+  }})();
+  function __agySafeLocalStorage() {{
+    if (!__agyIsCoreOrigin) {{ return null; }}
+    try {{ return window.localStorage || null; }} catch (e) {{ return null; }}
+  }}
   function __agyStorageClone(items) {{
     try {{ return JSON.parse(JSON.stringify(items || {{}})); }}
     catch (e) {{ return {{}}; }}
@@ -353,8 +370,10 @@ pub fn build_shim(config: &ShimConfig) -> String {
     // origin port lama memang sudah tidak terbaca — itulah bug-nya).
     // Hanya bila snapshot host kosong, supaya tidak menimpa data baru.
     try {{
+      var __agyLs = __agySafeLocalStorage();
+      if (!__agyLs) {{ return; }}
       if (Object.keys(__agyStorageItems).length === 0) {{
-        var raw = window.localStorage.getItem(
+        var raw = __agyLs.getItem(
           "agyhost:nativeStorage:" + __agyProfileSlug);
         var parsed = raw ? JSON.parse(raw) : null;
         if (parsed && typeof parsed === "object" &&
@@ -365,14 +384,13 @@ pub fn build_shim(config: &ShimConfig) -> String {
             " item dari localStorage lama ke storage host");
         }}
       }}
-      if (Object.keys(__agySyncItems).length === 0 && window.localStorage) {{
+      if (Object.keys(__agySyncItems).length === 0) {{
         var prefix = "agyhost:" + __agyProfileSlug + ":";
         var migrated = {{}};
-        for (var i = 0; i < window.localStorage.length; i++) {{
-          var key = window.localStorage.key(i);
+        for (var i = 0; i < __agyLs.length; i++) {{
+          var key = __agyLs.key(i);
           if (key && key.indexOf(prefix) === 0) {{
-            migrated[key.slice(prefix.length)] =
-              window.localStorage.getItem(key);
+            migrated[key.slice(prefix.length)] = __agyLs.getItem(key);
           }}
         }}
         if (Object.keys(migrated).length > 0) {{
@@ -415,7 +433,8 @@ pub fn build_shim(config: &ShimConfig) -> String {
   }}
   function __agyLsRestore() {{
     try {{
-      if (!window.localStorage) {{ return; }}
+      var __agyLs = __agySafeLocalStorage();
+      if (!__agyLs) {{ return; }}
       __agyLsRestoring = true;
       var restored = [];
       Object.keys(__agySyncItems).forEach(function (key) {{
@@ -424,8 +443,8 @@ pub fn build_shim(config: &ShimConfig) -> String {
           // Kunci yang sudah ditulis UI sesi ini menang; restore
           // tidak menimpa nilai baru dengan snapshot lama.
           if (__agyLsWritten[lsKey]) {{ return; }}
-          if (window.localStorage.getItem(lsKey) !== String(__agySyncItems[key])) {{
-            window.localStorage.setItem(lsKey, String(__agySyncItems[key]));
+          if (__agyLs.getItem(lsKey) !== String(__agySyncItems[key])) {{
+            __agyLs.setItem(lsKey, String(__agySyncItems[key]));
             restored.push(lsKey);
           }}
         }}
@@ -438,14 +457,14 @@ pub fn build_shim(config: &ShimConfig) -> String {
       // Kunci localStorage yang sudah ada tapi belum termirror
       // (mis. ditulis sebelum mirror ada): kirim ke host sekali.
       var captured = {{}};
-      for (var i = 0; i < window.localStorage.length; i++) {{
-        var key = window.localStorage.key(i);
+      for (var i = 0; i < __agyLs.length; i++) {{
+        var key = __agyLs.key(i);
         if (key && key.indexOf("agyhost:") !== 0 &&
             (!Object.prototype.hasOwnProperty.call(__agySyncItems, "__ls__:" + key) ||
              (__agyLsWritten[key] &&
               String(__agySyncItems["__ls__:" + key]) !==
-                window.localStorage.getItem(key)))) {{
-          captured["__ls__:" + key] = window.localStorage.getItem(key);
+                __agyLs.getItem(key)))) {{
+          captured["__ls__:" + key] = __agyLs.getItem(key);
         }}
       }}
       if (Object.keys(captured).length > 0) {{
@@ -464,26 +483,27 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }}
   }}
   try {{
-    if (window.Storage && window.localStorage) {{
+    var __agyLsPatch = __agySafeLocalStorage();
+    if (__agyLsPatch && window.Storage) {{
       var __agyLsSet = Storage.prototype.setItem;
       var __agyLsRemove = Storage.prototype.removeItem;
       var __agyLsClear = Storage.prototype.clear;
       Storage.prototype.setItem = function (key, value) {{
         __agyLsSet.call(this, key, value);
-        if (this === window.localStorage) {{
+        if (this === __agyLsPatch) {{
           if (!__agyLsRestoring) {{ __agyLsWritten[String(key)] = true; }}
           __agyLsMirror(String(key), String(value));
         }}
       }};
       Storage.prototype.removeItem = function (key) {{
         __agyLsRemove.call(this, key);
-        if (this === window.localStorage) {{
+        if (this === __agyLsPatch) {{
           __agyLsMirror(String(key), null);
         }}
       }};
       Storage.prototype.clear = function () {{
         var keys = [];
-        if (this === window.localStorage) {{
+        if (this === __agyLsPatch) {{
           for (var i = 0; i < this.length; i++) {{ keys.push(this.key(i)); }}
         }}
         __agyLsClear.call(this);
@@ -652,16 +672,29 @@ pub fn build_shim(config: &ShimConfig) -> String {
     return null;
   }}
   function __agyIsDragArea(event) {{
-    // Baris atas 36px, di luar tombol overlay kanan (138px).
+    var target = event.target;
+    // Elemen interaktif/overlay tidak pernah jadi area drag, supaya
+    // klik Masuk/tambah akun/devlog/banner tidak ketelan drag.
+    if (target && target.closest && target.closest(
+        "button,a,input,select,textarea,label,[role='button']," +
+        "[role='menuitem'],[contenteditable='true'],[onclick]," +
+        ".profile,#agyhost-titlebar,#agyhost-devlog-btn," +
+        "#agyhost-devlog-panel,#agy-update-banner," +
+        "#agyhost-conflict-warning")) {{ return false; }}
+    if (!__agyIsCoreOrigin) {{
+      // Halaman inline host (splash/pemilih akun/error): seluruh
+      // area kosong bisa buat drag jendela (bug LOQ: jendela tidak
+      // bisa dipindah dari account manager), kecuali tombol
+      // overlay kanan atas.
+      if (event.clientY <= 36 &&
+          event.clientX >= window.innerWidth - 140) {{ return false; }}
+      return true;
+    }}
+    // UI core: baris atas 36px, di luar tombol overlay kanan.
     if (event.clientY > 36 || event.clientX >= window.innerWidth - 140) {{
       return false;
     }}
-    var target = event.target;
     if (!target || target === document.body) {{ return true; }}
-    if (target.closest && target.closest(
-        "button,a,input,select,textarea,[role='button'],[role='menuitem']," +
-        "[contenteditable='true'],#agyhost-titlebar,#agyhost-devlog-btn," +
-        "#agyhost-devlog-panel")) {{ return false; }}
     // Elemen menu punya teks langsung; area kosong menu bar tidak.
     for (var i = 0; i < target.childNodes.length; i++) {{
       var node = target.childNodes[i];
@@ -1434,6 +1467,16 @@ mod tests {
         assert!(shim.contains("window:toggleMaximize"));
         assert!(shim.contains("window:resize:"));
         assert!(shim.contains("__agyIsDragArea"));
+        // Origin opaque (v0.3.6): localStorage hanya disentuh di
+        // origin loopback core; halaman inline tidak boleh throw
+        // SecurityError yang membunuh pemilih akun.
+        assert!(shim.contains("__agyIsCoreOrigin"));
+        assert!(shim.contains("__agySafeLocalStorage"));
+        assert!(!shim.contains("if (window.Storage && window.localStorage)"));
+        // Drag halaman inline dari area kosong + klik interaktif
+        // tidak ketelan drag.
+        assert!(shim.contains(".profile,#agyhost-titlebar"));
+        assert!(shim.contains("#agy-update-banner"));
         assert!(shim.contains("__agySetMaximized"));
         assert!(shim.contains("var __agyIntegratedTitlebar = true;"));
         // Storage persisten host (v0.3.0): snapshot runtime, update

@@ -8,7 +8,7 @@
 pengganti Electron untuk Antigravity di Windows. Menu bar UI
 menampilkan **Rustivity**, judul jendela **Rustivity (AgyHost)**,
 dan item versi di menu menampilkan versi host + versi core
-(mis. `Rustivity v0.3.5 · Core 2.42.0.0`).
+(mis. `Rustivity v0.3.6 · Core 2.42.0.0`).
 UI-nya tetap UI Antigravity asli, core-nya tetap core resmi Google,
 yang dibuang cuma lapis Electron-nya yang berat.
 

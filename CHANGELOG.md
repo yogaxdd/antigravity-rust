@@ -1,5 +1,32 @@
 # Changelog AgyHost
 
+## v0.3.6 — 22 Des 2026
+
+- **Banner update bisa ditutup beneran**: tombol **Nanti** dan
+  **X** menghapus elemen banner total (bukan `display:none`) dan
+  menandai versi itu di-dismiss, jadi timer berkala host tidak
+  menghidupkannya lagi di sesi yang sama dan tidak ada layer sisa
+  yang menelan klik/drag halaman di bawahnya (bug LOQ: sesudah
+  klik update, account manager tidak bisa diklik/dipindah).
+  Banner error juga selalu punya Tutup/X. Banner tetap kecil di
+  pojok kanan bawah, bukan overlay full-screen.
+- **localStorage di origin opaque**: shim di halaman inline
+  splash/pemilih akun (`about:blank`, origin null) tidak lagi
+  menyentuh `localStorage`/`Storage` sama sekali — mirror/migrasi
+  hanya di origin loopback core. Error `SecurityError: Failed to
+  read the 'localStorage' property` hilang dan tidak bisa
+  membunuh script pemilih akun.
+- **Drag jendela dari account manager**: seluruh area kosong
+  halaman inline (splash/pemilih/error) bisa buat drag, double-
+  click maximize tetap; elemen interaktif (kartu akun, tombol,
+  input, devlog, banner) tidak ketelan drag. UI core tetap drag
+  dari area kosong baris atas.
+- **Badge login Akun utama jujur**: kandidat token ditambah
+  AppData Local; bila token Akun utama tidak ketemu di kandidat
+  mana pun statusnya "Status login tidak diketahui", bukan
+  "Belum login" (core bisa signed_in lewat jalur lain). Profil
+  tambahan tetap "Belum login" bila tokennya tidak ada.
+
 ## v0.3.5 — 22 Des 2026
 
 - **Menu Fitur Rustivity hanya item klik**: item info yang tidak
