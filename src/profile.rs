@@ -137,6 +137,7 @@ pub fn login_status_candidates(candidates: &[PathBuf]) -> LoginStatus {
 /// core/app resmi bisa di luar kandidat yang kita tahu (core bisa
 /// signed_in lewat jalur lain), jadi tidak ketemu = Unknown,
 /// BUKAN "Belum login" (badge bohong di screenshot LOQ).
+#[allow(dead_code)] // jalur lama pra token-swap, dipertahankan buat test kandidat
 pub fn login_status_for(data_dir: &Path, slug: &str, real_home: Option<&Path>) -> LoginStatus {
     let status = login_status_candidates(&token_file_candidates(data_dir, slug, real_home));
     if slug == DEFAULT_SLUG && status == LoginStatus::NotLoggedIn {
@@ -183,7 +184,18 @@ pub fn account_cards(
         .all_profiles()
         .into_iter()
         .map(|profile| {
-            let login = login_status_for(data_dir, &profile.slug, real_home);
+            // Token-swap v0.4.1: badge dari vault akun / token aktif
+            // yang terikat akun current, bukan home terisolasi lama.
+            let login = if crate::vault::vault_exists(data_dir, &profile.slug)
+                || (profile.slug == current_slug
+                    && real_home
+                        .map(crate::vault::active_token_exists)
+                        .unwrap_or(false))
+            {
+                LoginStatus::LoggedIn
+            } else {
+                LoginStatus::NotLoggedIn
+            };
             AccountCard {
                 is_current: profile.slug == current_slug,
                 is_last: profile.slug == store.last_profile,

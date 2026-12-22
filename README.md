@@ -94,32 +94,47 @@ Login diurus core, bukan host. Akun baru login lewat tombol
 **Login with Google** di UI, OAuth dibuka di browser default
 (normal, sama seperti app resmi), Google mengembalikan ke
 `localhost:<port>/auth/callback` milik core yang sedang jalan.
-Login sekali per akun; token disimpan core di home profil itu dan
-awet, jadi pindah akun tidak login ulang.
+Login sekali per akun; sesudah itu pindah akun tidak login ulang.
 
-- **Akun utama** memakai folder data Antigravity resmi yang sama,
-  jadi login dan percakapan yang sudah ada langsung masuk.
-- **Akun tambahan** tiap profil punya home sendiri di
-  `%LOCALAPPDATA%\AgyHost\profiles\<slug>\home` dengan env isolasi
-  lengkap + `--app_data_dir antigravity-<slug>`, jadi token,
-  percakapan, dan setting tidak nyampur antar-akun.
-- **Host tidak pernah membaca, menyalin, atau mencatat isi token.**
-  Status "Sudah login" di account manager dideteksi hanya dari
-  keberadaan + ukuran file token core.
+Sejak v0.4.1 switch account adalah **token-swap satu folder**
+(kaya Antigravity Tools), bukan home terisolasi per profil:
+
+- **Satu home/user/data folder bersama** untuk semua akun (folder
+  Antigravity resmi, `--app_data_dir antigravity`), jadi project,
+  conversation, dan setting sama di semua akun.
+- Yang membedakan akun hanya isi file token core
+  (`jetski-standalone-oauth-token`). Klik akun tujuan = core
+  dimatikan bersih, token akun sekarang di-snapshot, token akun
+  tujuan diinjeksi, core di-restart, UI refresh.
+- **Vault token per akun** di
+  `%LOCALAPPDATA%\AgyHost\tokens\<slug>.bin`, terenkripsi
+  **DPAPI user-scope** (hanya user Windows kamu yang bisa
+  mendekripsi). Host menyalin byte token apa adanya: tidak pernah
+  parse, log, atau menampilkan isinya. Badge "Sudah login" dari
+  keberadaan vault / token aktif akun itu.
+- **Tambah akun**: token akun sekarang disimpan, token aktif
+  dikosongkan, core restart ke layar login. Sesudah login akun
+  baru, tokennya otomatis tersimpan ke vault akun itu.
+- **Migrasi profil lama**: token dari home terisolasi profil
+  tambahan versi lama diimpor ke vault bila ada; folder profil
+  lama tidak dihapus otomatis.
+- **Hapus akun** = hapus vault-nya saja. Akun utama tidak bisa
+  dihapus.
+
+> **Peringatan keamanan jujur:** desain token-swap berarti host
+> kini menyimpan salinan token tiap akun (terenkripsi DPAPI) atas
+> permintaanmu, beda dari desain lama yang tidak menyentuh token.
+> **Jangan share folder `tokens`** atau file `.bin` di dalamnya ke
+> siapa pun. Siapa pun yang login sebagai user Windows kamu bisa
+> mendekripsinya.
 
 Cara pindah akun, pilih yang paling cepat:
 
 1. **Ctrl+Shift+A** di dalam UI → account manager → klik akun tujuan.
 2. Klik kanan ikon tray → **Ganti akun** → klik akun tujuan,
    langsung pindah tanpa membuka pemilih.
-3. Saat start, bila ada lebih dari satu profil, account manager
+3. Saat start, bila ada lebih dari satu akun, account manager
    tampil duluan.
-
-Klik akun = core lama dimatikan bersih, splash "Pindah ke …",
-core profil tujuan menyala, UI refresh otomatis. Tambah akun dari
-account manager (isi nama, Enter) langsung masuk layar login core.
-Hapus akun tambahan menghapus token + data profil itu permanen;
-Akun utama tidak bisa dihapus.
 
 Kalau Chrome menampilkan `ERR_CONNECTION_REFUSED` di halaman
 callback tapi AgyHost sudah sampai onboarding, klik **Continue** di

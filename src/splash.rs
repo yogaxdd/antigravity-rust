@@ -150,7 +150,7 @@ window.__agyHostPage = (function () {
       agyIpc('profile:add:' + encodeURIComponent(name));
     },
     delProfile: function (slug, name) {
-      if (confirm('Hapus profil "' + name + '"?\n\nToken login, percakapan, dan data profil ini akan dihapus permanen. Akun utama tidak terpengaruh.')) {
+      if (confirm('Hapus profil "' + name + '"?\n\nVault token akun ini akan dihapus permanen. Project/conversation bersama dan akun lain tidak terpengaruh.')) {
         agyIpc('profile:delete:' + slug);
       }
     }
@@ -237,7 +237,7 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
         let sub = if p.is_default() {
             "Login + data Antigravity resmi"
         } else {
-            "Data + login terpisah di profil ini"
+            "Token-swap · folder data bersama"
         };
         let mut badges = String::new();
         if card.is_current {
@@ -288,9 +288,9 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
         "Rustivity — akun",
         &format!(
             r#"<h1>Akun</h1>
-<div class="status">Klik akun untuk langsung pindah. Token tiap akun
-tersimpan oleh core di profilnya masing-masing; AgyHost tidak
-menyimpan refresh token.</div>
+<div class="status">Klik akun untuk langsung pindah. Satu folder data
+bersama untuk semua akun; yang diganti hanya token-nya (vault
+terenkripsi DPAPI), lalu core di-restart.</div>
 {notice_html}
 <div class="profiles">{rows}</div>
 <div class="add-title">Tambah akun</div>

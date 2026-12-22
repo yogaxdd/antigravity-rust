@@ -1,5 +1,28 @@
 # Changelog AgyHost
 
+## v0.4.1 — 22 Des 2026
+
+- **Switch account dirombak jadi token-swap satu folder** (kaya
+  Antigravity Tools): satu home/data bersama untuk semua akun
+  (project/conversation/setting sama), yang diganti hanya token
+  core. Klik akun = snapshot token akun sekarang, injeksi token
+  akun tujuan, restart core, UI refresh. Desain lama home
+  terisolasi per profil dibuang karena core mengabaikan env home
+  di Windows sehingga dua profil terasa sama dan badge login
+  bohong ("Belum login" padahal sudah login).
+- **Vault token DPAPI**: token per akun di
+  `%LOCALAPPDATA%\AgyHost\tokens\<slug>.bin` terenkripsi DPAPI
+  user-scope. Host menyalin byte apa adanya, tidak parse/log/
+  menampilkan isi token. Backup token sebelum injeksi + rollback
+  bila spawn core gagal. Badge Sudah login dari vault/token aktif.
+- **Tambah akun**: simpan token sekarang, kosongkan token aktif,
+  restart ke layar login; token akun baru otomatis tersimpan ke
+  vault sesudah login. **Hapus akun** = hapus vault saja.
+- **Migrasi profil lama**: token home terisolasi diimpor ke vault
+  bila ada; folder profil lama tidak dihapus otomatis.
+- Peringatan keamanan di README: host kini menyimpan salinan
+  token terenkripsi DPAPI; jangan share folder `tokens`.
+
 ## v0.4.0 — 22 Des 2026
 
 - **Cek update tidak lagi dialog menakutkan**: curl tidak memakai

@@ -61,6 +61,7 @@ mod splash;
 mod storage;
 mod tray;
 mod update;
+mod vault;
 mod win;
 
 use std::path::PathBuf;
@@ -106,6 +107,7 @@ enum UserEvent {
     AddProfile(String),
     DeleteProfile(String),
     ProvisionDownload,
+    SnapshotToken(u64),
     WindowControl(String),
 }
 
@@ -438,7 +440,7 @@ fn real_home() -> Option<PathBuf> {
 fn account_cards(state: &HostState) -> Vec<profile::AccountCard> {
     profile::account_cards(
         &state.store,
-        &state.current.slug,
+        &state.token_owner,
         &state.data_dir,
         real_home().as_deref(),
     )
@@ -459,9 +461,19 @@ fn sync_tray_accounts(state: &HostState) {
     );
 }
 
-/// Status login profil tertentu (metadata token saja).
+/// Status login akun token-swap: vault akun ada, atau token aktif
+/// sedang terikat akun ini. Bukan kandidat home terisolasi lama.
 fn login_status_of(state: &HostState, slug: &str) -> profile::LoginStatus {
-    profile::login_status_for(&state.data_dir, slug, real_home().as_deref())
+    if vault::vault_exists(&state.data_dir, slug)
+        || (slug == state.token_owner
+            && real_home()
+                .map(|h| vault::active_token_exists(&h))
+                .unwrap_or(false))
+    {
+        profile::LoginStatus::LoggedIn
+    } else {
+        profile::LoginStatus::NotLoggedIn
+    }
 }
 
 /// Decode persen-encoding sederhana untuk nama profil dari IPC splash.
@@ -533,21 +545,13 @@ fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
         ));
         // Csrf BARU tiap spawn (termasuk ganti akun / coba lagi).
         let csrf_token = core::new_csrf_token();
-        let home_env = profile::home_env(&params.data_dir, &params.profile.slug);
-        // Folder profil (home/AppData/Temp) dibuat host sebelum spawn.
-        for dir in profile::profile_dirs(&params.data_dir, &params.profile.slug) {
-            let _ = std::fs::create_dir_all(&dir);
-        }
-        // app_data_dir per profil: default tetap "antigravity" (data
-        // resmi), tambahan "antigravity-<slug>" (state core terpisah).
-        let app_data_dir = profile::app_data_dir_for(&params.app_data_dir, &params.profile.slug);
-        let home_dir = profile::profile_home(&params.data_dir, &params.profile.slug)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                std::env::var("USERPROFILE")
-                    .or_else(|_| std::env::var("HOME"))
-                    .unwrap_or_default()
-            });
+        // Token-swap v0.4.1: SATU home/data bersama semua akun.
+        // Yang diganti hanya token core sebelum spawn (vault).
+        let home_env = Vec::new();
+        let app_data_dir = params.app_data_dir.clone();
+        let home_dir = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_default();
         match core::spawn_core(
             &core::CoreConfig {
                 core_path: params.core_path,
@@ -563,11 +567,11 @@ fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
                 // Snapshot storage persisten profil ini (v0.3.0):
                 // kecil -> fragment runtime; besar -> evaluate_script
                 // sesudah navigasi (getItems shim menunggu snapshot).
-                let snapshot = storage::storage_path(&params.data_dir, &params.profile.slug)
+                let snapshot = storage::storage_path(&params.data_dir, profile::DEFAULT_SLUG)
                     .map(|path| storage::load_snapshot(&path).to_string_compact())
                     .unwrap_or_else(|| "{}".to_string());
                 let sync_snapshot =
-                    storage::sync_storage_path(&params.data_dir, &params.profile.slug)
+                    storage::sync_storage_path(&params.data_dir, profile::DEFAULT_SLUG)
                         .map(|path| storage::load_snapshot(&path).to_string_compact())
                         .unwrap_or_else(|| "{}".to_string());
                 let storage_in_fragment =
@@ -653,6 +657,10 @@ struct HostState {
     /// Peringatan core/app asing dengan data sama (banner konflik
     /// conversation); None = bersih. Diperbarui sebelum tiap spawn.
     conflict_warning: Option<String>,
+    /// Slug akun pemilik token aktif di folder bersama sekarang.
+    token_owner: String,
+    /// Akun sebelum switch terakhir, buat rollback bila spawn gagal.
+    pending_rollback: Option<String>,
 }
 
 impl HostState {
@@ -737,10 +745,6 @@ impl HostState {
     /// sama persis dengan app resmi; profil tambahan terisolasi.
     /// Tidak pernah membunuh proses user — hanya peringatan.
     fn refresh_conflict_warning(&mut self) {
-        if self.current.slug != profile::DEFAULT_SLUG {
-            self.conflict_warning = None;
-            return;
-        }
         let own_core_pid = self
             .running
             .as_ref()
@@ -768,6 +772,83 @@ impl HostState {
              (banner \"also open in another app\"). Tutup app resmi / \
              instance lain dulu, lalu pakai satu app saja."
         ));
+    }
+
+    /// Snapshot token aktif ke vault akun pemiliknya (byte apa
+    /// adanya, DPAPI). Dipanggil sesudah core mati / berkala sesudah
+    /// login, supaya token hasil login akun baru tersimpan.
+    fn snapshot_active_token(&self, slug: &str) -> Result<bool, String> {
+        let Some(home) = real_home() else {
+            return Err("Home user tidak diketahui (USERPROFILE kosong).".into());
+        };
+        let Some(vault_file) = vault::vault_path(&self.data_dir, slug) else {
+            return Err(format!("Slug akun tidak aman: {slug}"));
+        };
+        vault::snapshot_token_file(
+            &vault::active_token_path(&home),
+            &vault_file,
+            vault::dpapi_encrypt,
+        )
+    }
+
+    /// Token-swap ke akun current sebelum spawn core: snapshot token
+    /// akun sebelumnya, backup token aktif, injeksi vault tujuan
+    /// (atau kosongkan token buat layar login akun baru).
+    fn prepare_token_for_current(&mut self) -> Result<(), String> {
+        let home = real_home()
+            .ok_or_else(|| "Home user tidak diketahui (USERPROFILE kosong).".to_string())?;
+        // Migrasi token home terisolasi lama -> vault (folder lama
+        // tidak dihapus).
+        let slugs: Vec<String> = self.store.profiles.iter().map(|p| p.slug.clone()).collect();
+        for slug in vault::migrate_legacy_profiles(&self.data_dir, &slugs, vault::dpapi_encrypt) {
+            host_log!("migrasi token profil lama {slug} -> vault (folder lama tidak dihapus)");
+        }
+        let previous = self.token_owner.clone();
+        let target = self.current.slug.clone();
+        if previous != target
+            && self.store.find(&previous).is_some()
+            && self.snapshot_active_token(&previous)?
+        {
+            host_log!("token akun {previous} di-snapshot ke vault sebelum switch");
+        }
+        // Backup token aktif sebelum injeksi (rollback spawn gagal).
+        let backup = vault::backup_path(&self.data_dir);
+        let _ = vault::snapshot_token_file(
+            &vault::active_token_path(&home),
+            &backup,
+            vault::dpapi_encrypt,
+        );
+        if vault::vault_exists(&self.data_dir, &target) {
+            if previous == target && vault::active_token_exists(&home) {
+                // Akun sama: token aktif mungkin hasil rotasi core,
+                // refresh vault-nya, jangan injeksi versi lama.
+                let _ = self.snapshot_active_token(&target);
+            } else {
+                vault::clear_active_tokens(&home)?;
+                let primary = home.join(".gemini").join("jetski-standalone-oauth-token");
+                let vault_file = vault::vault_path(&self.data_dir, &target)
+                    .ok_or_else(|| format!("Slug akun tidak aman: {target}"))?;
+                vault::inject_vault(&vault_file, &primary, vault::dpapi_decrypt)?;
+                host_log!("token akun {target} diinjeksi dari vault; core di-restart");
+            }
+        } else if previous != target {
+            // Akun baru / vault belum ada: kosongkan token aktif
+            // supaya core menampilkan layar login akun tujuan.
+            vault::clear_active_tokens(&home)?;
+            host_log!("vault akun {target} belum ada; token aktif dikosongkan buat login");
+        } else if vault::active_token_exists(&home) {
+            // Start pertama: token aktif jadi vault akun ini.
+            if self.snapshot_active_token(&target)? {
+                host_log!("token aktif disimpan sebagai vault akun {target}");
+            }
+        }
+        self.pending_rollback = if previous != target {
+            Some(previous)
+        } else {
+            None
+        };
+        self.token_owner = target;
+        Ok(())
     }
 
     fn stop_core(&mut self, allowed: &AllowedOrigin) {
@@ -976,6 +1057,7 @@ fn main() {
     };
 
     let host_settings = load_settings(&data_dir);
+    let initial_token_owner = store.last_profile.clone();
     let mut state = HostState {
         data_dir: data_dir.clone(),
         store,
@@ -998,6 +1080,8 @@ fn main() {
         discord_client_id: host_settings.discord_client_id.clone(),
         discord: None,
         conflict_warning: None,
+        token_owner: initial_token_owner,
+        pending_rollback: None,
     };
     if state.discord_rpc && !state.discord_client_id.trim().is_empty() {
         state.discord = Some(discord::start(
@@ -1213,6 +1297,9 @@ fn main() {
 
     // Start awal: picker/provision menunggu klik; selain itu spawn.
     if state.core_path.is_some() && !show_picker_first {
+        if let Err(e) = state.prepare_token_for_current() {
+            fatal(&format!("Gagal menyiapkan token akun: {e}"));
+        }
         state.generation += 1;
         state.store.mark_used(&state.current.slug.clone());
         state.save_store();
@@ -1313,6 +1400,14 @@ fn main() {
                 state.generation += 1;
                 let generation = state.generation;
                 if let Some(core_path) = state.core_path.clone() {
+                    if let Err(e) = state.prepare_token_for_current() {
+                        host_log!("token-swap gagal: {e}");
+                        let _ = webview.load_html(&splash::picker_html(
+                            &account_cards(&state),
+                            Some(&format!("Gagal pindah akun: {e}")),
+                        ));
+                        return;
+                    }
                     state.refresh_conflict_warning();
                     // Splash pindah akun satu klik: nama tujuan +
                     // petunjuk login bila profil tujuan belum login.
@@ -1446,6 +1541,23 @@ fn main() {
                     });
                 }
                 state.running = Some(shared);
+                state.pending_rollback = None;
+                // Snapshot token berkala sesudah login akun baru:
+                // token yang baru ditulis core tersimpan ke vault.
+                {
+                    let poll_proxy = proxy.clone();
+                    std::thread::spawn(move || {
+                        for _ in 0..24 {
+                            std::thread::sleep(Duration::from_secs(5));
+                            if poll_proxy
+                                .send_event(UserEvent::SnapshotToken(generation))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                }
                 if let Err(e) = webview.load_url(&url) {
                     host_log!("gagal navigasi ke UI core: {e}");
                 }
@@ -1488,6 +1600,22 @@ fn main() {
                 }
                 apply_conflict_warning!();
             }
+            Event::UserEvent(UserEvent::SnapshotToken(generation)) => {
+                if generation == state.generation && state.running.is_some() {
+                    let had_vault = vault::vault_exists(&state.data_dir, &state.current.slug);
+                    match state.snapshot_active_token(&state.current.slug.clone()) {
+                        Ok(true) if !had_vault => {
+                            host_log!(
+                                "token akun {} tersimpan ke vault sesudah login",
+                                state.current.slug
+                            );
+                            sync_tray_accounts(&state);
+                        }
+                        Ok(_) => {}
+                        Err(e) => host_log!("PERINGATAN: snapshot token gagal: {e}"),
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::StorageInject(generation, js)) => {
                 if generation == state.generation {
                     let _ = webview.evaluate_script(&js);
@@ -1496,10 +1624,11 @@ fn main() {
             Event::UserEvent(UserEvent::StorageUpdate(slug, sync, changes)) => {
                 // Merge changes shim ke file storage profil secara
                 // atomik. Log kunci saja, isi item tidak pernah dicatat.
+                // Satu folder bersama: storage UI sama semua akun.
                 let path = if sync {
-                    storage::sync_storage_path(&state.data_dir, &slug)
+                    storage::sync_storage_path(&state.data_dir, profile::DEFAULT_SLUG)
                 } else {
-                    storage::storage_path(&state.data_dir, &slug)
+                    storage::storage_path(&state.data_dir, profile::DEFAULT_SLUG)
                 };
                 match path {
                     Some(path) => match storage::apply_update(&path, &changes) {
@@ -1529,6 +1658,31 @@ fn main() {
                 if generation == state.generation {
                     host_log!("core gagal: {message}");
                     state.running = None;
+                    // Rollback token-swap: kembalikan token backup
+                    // dan akun sebelumnya bila spawn sesudah switch gagal.
+                    if let Some(previous) = state.pending_rollback.take() {
+                        if let Some(home) = real_home() {
+                            let primary = home
+                                .join(".gemini")
+                                .join("jetski-standalone-oauth-token");
+                            match vault::inject_vault(
+                                &vault::backup_path(&state.data_dir),
+                                &primary,
+                                vault::dpapi_decrypt,
+                            ) {
+                                Ok(()) => {
+                                    host_log!("rollback token ke akun {previous} sesudah spawn gagal");
+                                    if let Some(profile) = state.store.find(&previous) {
+                                        state.current = profile;
+                                    }
+                                    state.token_owner = previous;
+                                }
+                                Err(e) => {
+                                    host_log!("PERINGATAN: rollback token gagal: {e}")
+                                }
+                            }
+                        }
+                    }
                     let _ = webview.load_html(&splash::error_html(&message, &log_path_text));
                 }
             }
@@ -1566,6 +1720,7 @@ fn main() {
                     return;
                 }
                 state.stop_core(&allowed);
+                let _ = state.snapshot_active_token(&state.current.slug.clone());
                 state.generation += 1;
                 let _ = webview.load_html(&splash::picker_html(
                     &account_cards(&state),
@@ -1608,9 +1763,6 @@ fn main() {
             Event::UserEvent(UserEvent::AddProfile(name)) => match state.store.add(&name) {
                 Ok(profile) => {
                     host_log!("profil baru dibuat: {} [{}]", profile.name, profile.slug);
-                    if let Some(home) = profile::profile_home(&state.data_dir, &profile.slug) {
-                        let _ = std::fs::create_dir_all(&home);
-                    }
                     state.save_store();
                     if !confirm_leave_login(&state, &profile.slug) {
                         host_log!("tambah akun dibuat tapi switch dibatalkan user");
@@ -1654,33 +1806,20 @@ fn main() {
                         host_log!("menghapus profil {} [{}]", removed.name, removed.slug);
                         state.save_store();
                         sync_tray_accounts(&state);
-                        match profile::delete_profile_dir(&state.data_dir, &slug) {
-                            Ok(profile::DeleteOutcome::Deleted) => {
+                        // Token-swap: hapus akun = hapus vault-nya saja.
+                        // Folder data bersama + profil lama tidak disentuh.
+                        match vault::delete_vault(&state.data_dir, &slug) {
+                            Ok(()) => {
                                 let _ = webview.load_html(&splash::picker_html(
                                     &account_cards(&state),
                                     Some(&format!(
-                                        "Profil \"{}\" sudah dihapus beserta token+datanya.",
+                                        "Akun \"{}\" sudah dihapus (vault token-nya dibuang; project/conversation bersama tetap ada).",
                                         removed.name
                                     )),
                                 ));
                             }
-                            Ok(profile::DeleteOutcome::Trashed(trash)) => {
-                                host_log!(
-                                    "folder profil {} masih terkunci; di-rename ke {} untuk dibersihkan start berikutnya",
-                                    slug,
-                                    trash.display()
-                                );
-                                let _ = webview.load_html(&splash::picker_html(
-                                    &account_cards(&state),
-                                    Some(&format!(
-                                        "Profil \"{}\" sudah dihapus dari daftar. Folder datanya masih terkunci proses lain, jadi dipindah ke {} dan dibersihkan otomatis saat AgyHost dibuka lagi.",
-                                        removed.name,
-                                        trash.display()
-                                    )),
-                                ));
-                            }
                             Err(message) => {
-                                host_log!("hapus folder profil gagal: {message}");
+                                host_log!("hapus vault akun gagal: {message}");
                                 let _ = webview.load_html(&splash::picker_html(
                                     &account_cards(&state),
                                     Some(&message),
