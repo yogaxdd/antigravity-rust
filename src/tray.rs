@@ -4,7 +4,7 @@
 //! Ikon tray = ikon exe sendiri. Klik kiri/double-click = tampilkan
 //! jendela. Klik kanan = menu Bahasa Indonesia: Buka Antigravity,
 //! Ganti akun, Buka folder data profil, Cek update, Pasang perintah
-//! `antigravity`, centang "Tutup ke tray", Keluar.
+//! `antigravity`, Buka log host, DevTools, centang "Tutup ke tray", Keluar.
 //!
 //! Semua aksi diteruskan ke event loop utama lewat callback; modul
 //! ini tidak menyentuh core/profil sendiri. Ikon dihapus saat Tray
@@ -21,6 +21,8 @@ pub enum TrayAction {
     OpenProfileData,
     CheckUpdate,
     InstallCli,
+    OpenHostLog,
+    OpenDevTools,
     ToggleCloseToTray,
     Quit,
 }
@@ -119,6 +121,8 @@ mod imp {
     const ID_INSTALL_CLI: usize = 1005;
     const ID_TOGGLE_CLOSE: usize = 1006;
     const ID_QUIT: usize = 1007;
+    const ID_HOST_LOG: usize = 1008;
+    const ID_DEVTOOLS: usize = 1009;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -159,17 +163,19 @@ mod imp {
         if menu.is_null() {
             return;
         }
-        let items: [(usize, &str, bool); 7] = [
+        let items: [(usize, &str, bool); 9] = [
             (ID_SHOW, "Buka Antigravity", false),
             (ID_SWITCH, "Ganti akun", false),
             (ID_PROFILE_DATA, "Buka folder data profil", false),
             (ID_CHECK_UPDATE, "Cek update", false),
             (ID_INSTALL_CLI, "Pasang perintah antigravity", false),
+            (ID_HOST_LOG, "Buka log host", false),
+            (ID_DEVTOOLS, "DevTools", false),
             (ID_TOGGLE_CLOSE, "Tutup ke tray", close_to_tray()),
             (ID_QUIT, "Keluar", false),
         ];
         for (index, (id, label, checked)) in items.iter().enumerate() {
-            if index == 5 {
+            if index == 7 {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
             let flags = if *checked {
@@ -221,6 +227,8 @@ mod imp {
                     ID_PROFILE_DATA => Some(TrayAction::OpenProfileData),
                     ID_CHECK_UPDATE => Some(TrayAction::CheckUpdate),
                     ID_INSTALL_CLI => Some(TrayAction::InstallCli),
+                    ID_HOST_LOG => Some(TrayAction::OpenHostLog),
+                    ID_DEVTOOLS => Some(TrayAction::OpenDevTools),
                     ID_TOGGLE_CLOSE => Some(TrayAction::ToggleCloseToTray),
                     ID_QUIT => Some(TrayAction::Quit),
                     _ => None,

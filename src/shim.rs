@@ -87,6 +87,185 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }} catch (e) {{ /* host tidak mendengar; abaikan */ }}
   }}
   function hostLog(message) {{ ipc("log:" + String(message)); }}
+
+  // ---- Devlog overlay (v0.2.4) ----
+  // Panel log kecil di pojok bawah supaya kegagalan UI (layar hitam,
+  // RPC ditolak, crash JS) kelihatan user tanpa buka devtools/file
+  // log. Semua baris juga diteruskan ke log host via ipc.
+  var __agyDevlogLines = [];
+  var __agyDevlogPanel = null;
+  var __agyDevlogPre = null;
+  function __agyDevlogRender() {{
+    if (__agyDevlogPre) {{
+      __agyDevlogPre.textContent = __agyDevlogLines.join("\n");
+      __agyDevlogPre.scrollTop = __agyDevlogPre.scrollHeight;
+    }}
+  }}
+  function devlog(level, message) {{
+    var line = new Date().toISOString().slice(11, 19) + " [" + level + "] " +
+      String(message).slice(0, 2000);
+    __agyDevlogLines.push(line);
+    if (__agyDevlogLines.length > 200) {{ __agyDevlogLines.shift(); }}
+    __agyDevlogRender();
+    hostLog("[devlog] " + line.slice(0, 2000));
+  }}
+  function __agyDevlogToggle() {{
+    if (!__agyDevlogPanel) {{ return; }}
+    var show = __agyDevlogPanel.style.display === "none";
+    __agyDevlogPanel.style.display = show ? "flex" : "none";
+    if (show) {{ __agyDevlogRender(); }}
+  }}
+  function __agyDevlogInstall() {{
+    if (!document.body || document.getElementById("agyhost-devlog-btn")) {{ return; }}
+    var btn = document.createElement("button");
+    btn.id = "agyhost-devlog-btn";
+    btn.textContent = "devlog";
+    btn.title = "Devlog AgyHost (Ctrl+Shift+L)";
+    btn.style.cssText = "position:fixed;right:10px;bottom:10px;z-index:2147483647;" +
+      "background:rgba(20,20,20,.85);color:#9ecbff;border:1px solid #444;" +
+      "border-radius:6px;padding:3px 10px;font:12px monospace;cursor:pointer;" +
+      "pointer-events:auto;opacity:.75";
+    btn.addEventListener("click", __agyDevlogToggle);
+    var panel = document.createElement("div");
+    panel.id = "agyhost-devlog-panel";
+    panel.style.cssText = "position:fixed;right:10px;bottom:42px;z-index:2147483647;" +
+      "width:min(640px,92vw);height:min(360px,60vh);display:none;flex-direction:column;" +
+      "background:rgba(10,10,12,.96);border:1px solid #444;border-radius:8px;" +
+      "pointer-events:auto;box-shadow:0 8px 32px rgba(0,0,0,.6)";
+    var bar = document.createElement("div");
+    bar.style.cssText = "display:flex;gap:8px;align-items:center;padding:6px 10px;" +
+      "border-bottom:1px solid #333;color:#ccc;font:12px monospace";
+    var title = document.createElement("span");
+    title.textContent = "devlog AgyHost";
+    title.style.flex = "1";
+    var copy = document.createElement("button");
+    copy.textContent = "Salin";
+    copy.style.cssText = "background:#222;color:#9ecbff;border:1px solid #444;" +
+      "border-radius:5px;padding:2px 10px;font:12px monospace;cursor:pointer";
+    copy.addEventListener("click", function () {{
+      var text = __agyDevlogLines.join("\n");
+      function done() {{ copy.textContent = "Tersalin"; setTimeout(function () {{ copy.textContent = "Salin"; }}, 1500); }}
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(text).then(done, function () {{}});
+      }} else {{
+        var ta = document.createElement("textarea");
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        try {{ document.execCommand("copy"); done(); }} catch (e) {{}}
+        ta.remove();
+      }}
+    }});
+    var close = document.createElement("button");
+    close.textContent = "Tutup";
+    close.style.cssText = copy.style.cssText;
+    close.addEventListener("click", __agyDevlogToggle);
+    bar.appendChild(title); bar.appendChild(copy); bar.appendChild(close);
+    var pre = document.createElement("pre");
+    pre.style.cssText = "flex:1;overflow:auto;margin:0;padding:8px 10px;" +
+      "color:#d6deeb;font:11px/1.5 monospace;white-space:pre-wrap;word-break:break-word";
+    panel.appendChild(bar); panel.appendChild(pre);
+    document.body.appendChild(btn);
+    document.body.appendChild(panel);
+    __agyDevlogPanel = panel;
+    __agyDevlogPre = pre;
+    __agyDevlogRender();
+  }}
+  if (document.readyState === "loading") {{
+    document.addEventListener("DOMContentLoaded", __agyDevlogInstall);
+  }} else {{ __agyDevlogInstall(); }}
+  window.addEventListener("keydown", function (event) {{
+    if (event.ctrlKey && event.shiftKey && (event.key === "L" || event.key === "l")) {{
+      event.preventDefault();
+      __agyDevlogInstall();
+      __agyDevlogToggle();
+    }}
+  }}, true);
+
+  // Tangkap console semua level ke devlog + log host.
+  ["log", "info", "warn", "error", "debug"].forEach(function (level) {{
+    var original = console[level] ? console[level].bind(console) : null;
+    console[level] = function () {{
+      try {{
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) {{
+          var arg = arguments[i];
+          parts.push(arg && arg.stack ? String(arg.stack) : String(arg));
+        }}
+        devlog("console." + level, parts.join(" "));
+      }} catch (e) {{ /* abaikan */ }}
+      if (original) {{ original.apply(null, arguments); }}
+    }};
+  }});
+  window.addEventListener("error", function (event) {{
+    devlog("onerror", (event.message || "error") + " @ " +
+      (event.filename || "?") + ":" + (event.lineno || "?") + ":" + (event.colno || "?") +
+      (event.error && event.error.stack ? "\n" + event.error.stack : ""));
+  }});
+  window.addEventListener("unhandledrejection", function (event) {{
+    var reason = event.reason;
+    devlog("unhandledrejection",
+      reason && reason.stack ? String(reason.stack) : String(reason));
+  }});
+
+  // Fetch/XHR: catat method + path + status untuk non-2xx dan gagal
+  // jaringan saja. Query/header/body/token tidak pernah dicatat.
+  function __agyPathOnly(url) {{
+    try {{ return new URL(String(url), window.location.href).pathname; }}
+    catch (e) {{ return String(url).split("?")[0]; }}
+  }}
+  if (window.fetch) {{
+    var __agyFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {{
+      var method = (init && init.method) ||
+        (input && input.method) || "GET";
+      var url = (input && input.url) || input;
+      return __agyFetch(input, init).then(function (response) {{
+        if (!response.ok) {{
+          devlog("fetch", method + " " + __agyPathOnly(url) + " -> " + response.status);
+        }}
+        return response;
+      }}, function (err) {{
+        devlog("fetch-gagal", method + " " + __agyPathOnly(url) + " -> " + err);
+        throw err;
+      }});
+    }};
+  }}
+  if (window.XMLHttpRequest) {{
+    var __agyXhrOpen = XMLHttpRequest.prototype.open;
+    var __agyXhrSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {{
+      this.__agyMethod = method;
+      this.__agyUrl = url;
+      return __agyXhrOpen.apply(this, arguments);
+    }};
+    XMLHttpRequest.prototype.send = function () {{
+      var xhr = this;
+      xhr.addEventListener("loadend", function () {{
+        if (xhr.status < 200 || xhr.status >= 300) {{
+          devlog("xhr", (xhr.__agyMethod || "GET") + " " +
+            __agyPathOnly(xhr.__agyUrl || "") + " -> " + xhr.status);
+        }}
+      }});
+      return __agyXhrSend.apply(this, arguments);
+    }};
+  }}
+
+  document.addEventListener("DOMContentLoaded", function () {{
+    devlog("dom", "DOMContentLoaded, body child=" +
+      (document.body ? document.body.childElementCount : -1));
+  }});
+  window.addEventListener("load", function () {{
+    devlog("dom", "window load, body child=" +
+      (document.body ? document.body.childElementCount : -1));
+  }});
+  // 5 detik sesudah shim: UI terisi atau masih kosong? Ini yang
+  // membedakan UI crash (kosong + onerror) vs RPC gagal (fetch/xhr
+  // non-2xx) vs UI jalan tapi lambat.
+  setTimeout(function () {{
+    var body = document.body;
+    devlog("cek-ui-5dtk", "body child=" + (body ? body.childElementCount : -1) +
+      ", teks=" + (body ? (body.innerText || "").trim().length : -1) + " char" +
+      ", root=" + (document.getElementById("root") ? "ada" : "tidak ada"));
+  }}, 5000);
   var __agyOrigin = window.location.origin || "";
   var __agyPort = parseInt(window.location.port, 10) || 0;
   // Runtime per-spawn dari host lewat fragment URL (#agyhost=<json
@@ -224,23 +403,6 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }});
   }}
 
-  // Teruskan error/warn UI ke log host supaya kegagalan bridge terlihat
-  // di file log, bukan cuma di devtools yang mungkin tidak dibuka.
-  ["error", "warn"].forEach(function (level) {{
-    var original = console[level] ? console[level].bind(console) : null;
-    console[level] = function () {{
-      try {{
-        var parts = [];
-        for (var i = 0; i < arguments.length; i++) {{
-          var arg = arguments[i];
-          parts.push(arg && arg.stack ? String(arg.stack) : String(arg));
-        }}
-        hostLog("[ui console." + level + "] " + parts.join(" ").slice(0, 2000));
-      }} catch (e) {{ /* abaikan */ }}
-      if (original) {{ original.apply(null, arguments); }}
-    }};
-  }});
-
   // Fast switch account dari dalam UI core: Ctrl+Shift+A -> host
   // mematikan core bersih lalu menampilkan pemilih profil.
   try {{
@@ -253,8 +415,16 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }}, true);
   }} catch (e) {{ /* abaikan */ }}
 
-  hostLog("shim AgyHost terpasang (origin " + __agyOrigin +
-          ", profil " + __agyProfileSlug + ")");
+  devlog("shim", "terpasang origin=" + __agyOrigin +
+    " profil=" + __agyProfileSlug +
+    " appVersion=" + window.__APP_CONFIG__.appVersion +
+    " enginePort=" + window.__APP_CONFIG__.enginePort +
+    " engineBaseUrl=" + window.__APP_CONFIG__.engineBaseUrl +
+    " home=" + window.__APP_CONFIG__.home +
+    " appDataDir=" + window.__APP_CONFIG__.appDataDir +
+    " locale=" + window.__APP_CONFIG__.locale +
+    " hostVersion=" + window.__APP_CONFIG__.hostVersion +
+    " csrf=" + (__agyCsrf ? "ada(" + __agyCsrf.length + ")" : "KOSONG"));
 }})();
 "##,
         app_config = app_config,
@@ -294,5 +464,16 @@ mod tests {
         assert!(shim.contains("\"appDataDir\":__agyAppDataDir"));
         assert!(shim.contains("\"runtimeDir\":__agyRuntimeDir"));
         assert!(!shim.contains("\"csrfToken\":\"token-123\""));
+        // Devlog overlay + capture (v0.2.4).
+        assert!(shim.contains("agyhost-devlog-btn"));
+        assert!(shim.contains("agyhost-devlog-panel"));
+        assert!(shim.contains("__agyDevlogToggle"));
+        assert!(shim.contains("unhandledrejection"));
+        assert!(shim.contains("window.addEventListener(\"error\""));
+        assert!(shim.contains("fetch-gagal"));
+        assert!(shim.contains("__agyPathOnly"));
+        assert!(shim.contains("XMLHttpRequest.prototype.open"));
+        assert!(shim.contains("cek-ui-5dtk"));
+        assert!(shim.contains("Salin"));
     }
 }

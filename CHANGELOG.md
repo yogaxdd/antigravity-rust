@@ -1,5 +1,24 @@
 # Changelog AgyHost
 
+## v0.2.4 — 22 Des 2026
+
+- **Overlay devlog** (permintaan Yoga sesudah UI masih blackscreen
+  di v0.2.3: "kenapa ga kasih devlog? biar ketahuan"): tombol
+  **devlog** pojok kanan bawah selalu tampil di splash + UI core,
+  klik / **Ctrl+Shift+L** membuka panel 200 baris log terakhir
+  (monospace, scroll, tombol **Salin**). Yang ditangkap: console
+  log/info/warn/error/debug, `window.onerror` (pesan + file:line +
+  stack), `unhandledrejection`, fetch/XHR non-2xx dan gagal jaringan
+  (method + path + status saja; query/header/body/token tidak pernah
+  dicatat), ringkasan `__APP_CONFIG__` tanpa csrfToken,
+  DOMContentLoaded/load, dan cek 5 detik jumlah child body + panjang
+  teks UI — membedakan UI crash vs RPC gagal. Semua baris devlog
+  juga diteruskan ke log host via ipc (dibatasi 2000 char/baris).
+- Tray tambah **Buka log host** (membuka
+  `%LOCALAPPDATA%\AgyHost\logs\agy-host.log`) dan **DevTools**
+  (wry `open_devtools` saat runtime; devtools WebView2 kini selalu
+  diaktifkan supaya menu itu bekerja, `--devtools` tetap diterima).
+
 ## v0.2.3 — 22 Des 2026
 
 - **Fix UI hitam polos sesudah v0.2.2** (tes LOQ: "unauthorized"

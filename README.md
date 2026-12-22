@@ -21,7 +21,7 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.3** (fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
+Status: **v0.2.4** (overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
 port HTTPS UI core, bukan port HTTP RPC; v0.2.1: self-update dari
 GitHub Releases + system tray + perintah `antigravity` dari cmd;
 v0.2: fast switch account + auto-provision core).
@@ -285,11 +285,26 @@ Jangan percaya klaim ringan sebelum angka ini ada. Di LOQ:
 Ukur juga setelah satu sesi agent nyata, bukan cuma idle — core bisa
 tumbuh saat indexing/tool berjalan.
 
-## Belum terverifikasi (v0.2.3)
+## Devlog (diagnosis layar hitam)
+
+Tombol **devlog** kecil di pojok kanan bawah selalu tampil, di splash
+maupun UI core. Klik atau tekan **Ctrl+Shift+L** buat membuka panel
+log terakhir (maks 200 baris, bisa di-scroll, ada tombol **Salin**
+buat ditempel ke chat/laporan). Isinya: console UI semua level,
+error JS (`onerror` + stack), promise rejection, fetch/XHR yang
+gagal atau non-2xx (method + path + status saja, tanpa query/header/
+token), ringkasan config shim tanpa csrf, dan cek 5 detik apakah
+body UI terisi — itu yang membedakan UI crash vs RPC ditolak core.
+Semua baris devlog juga masuk log host
+(`%LOCALAPPDATA%\AgyHost\logs\agy-host.log`), yang bisa dibuka dari
+menu tray **Buka log host**. DevTools WebView2 bisa dibuka dari menu
+tray **DevTools** atau flag `--devtools`.
+
+## Belum terverifikasi (v0.2.4)
 
 Sudah terbukti dari tes LOQ: jendela terbuka, core spawn, dan port
 HTTP RPC core membalas `unauthorized` di root (v0.2.1 black screen).
-Sisanya baru terbukti setelah tes v0.2.3 di LOQ:
+Sisanya baru terbukti setelah tes v0.2.4 di LOQ:
 
 - **Auto-provision core**: resolusi URL dari halaman download/feed,
   unduhan + progres, verifikasi Authenticode Google LLC, dan install

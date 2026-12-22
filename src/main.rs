@@ -623,7 +623,7 @@ fn main() {
         .with_html(initial_html)
         .with_background_color((16, 16, 16, 255))
         .with_initialization_script_for_main_only(shim_js, true)
-        .with_devtools(args.devtools)
+        .with_devtools(true) // selalu aktif: tray DevTools + --devtools sama-sama membuka
         .with_autoplay(true)
         .with_clipboard(true)
         .with_permission_handler(|kind| match kind {
@@ -1271,6 +1271,21 @@ fn main() {
                             win::message_box("AgyHost — pasang perintah gagal", &message)
                         }
                     }
+                }
+                tray::TrayAction::OpenHostLog => {
+                    let log_file = state.data_dir.join("logs").join("agy-host.log");
+                    host_log!("buka log host dari tray: {}", log_file.display());
+                    if !win::open_external(&log_file.to_string_lossy()) {
+                        win::message_box(
+                            "AgyHost",
+                            &format!("Gagal membuka log host:\n{}", log_file.display()),
+                        );
+                    }
+                }
+                tray::TrayAction::OpenDevTools => {
+                    show_window!();
+                    host_log!("devtools dibuka dari tray");
+                    webview.open_devtools();
                 }
                 tray::TrayAction::ToggleCloseToTray => {
                     state.close_to_tray = !state.close_to_tray;
