@@ -195,6 +195,17 @@ Belum terverifikasi end-to-end, anggap eksperimental:
   voice-nya belum dites.
 - **Computer-use / browser agent / sidecars**: flag diteruskan
   seperti host resmi, perilakunya di host ini belum dites.
+  Browser internal Antigravity (tab web di dalam UI) di app resmi
+  adalah WebContentsView guest Electron (`wcvBrowser`) +
+  actuator sidecar; host Rust/WebView2 tidak punya guest itu,
+  jadi tab browser internal **tidak bisa menampilkan halaman**
+  di AgyHost (dulu hitam hang; sejak v0.3.1 bridge-nya menolak
+  jujur `SIDECAR_MISSING` supaya pane menampilkan error, dan
+  navigasi URL dibuka di browser default). Computer preview
+  (`agyComputerPreview`) sama: belum didukung, error jujur,
+  bukan layar hitam. Situs seperti google.com juga menolak
+  di-iframe (`X-Frame-Options`), jadi tidak ada jalur iframe
+  aman untuk menampilkannya di dalam UI.
 - **Self-update** end-to-end di Windows asli.
 - **RAM total**: host-nya kecil (terlihat ~3,5 MB di Task Manager),
   tapi total host + core + WebView2 belum diukur resmi dibanding

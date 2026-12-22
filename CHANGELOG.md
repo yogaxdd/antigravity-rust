@@ -27,6 +27,19 @@
   berisi nama proses dan pid-nya. Host tidak membunuh proses user
   tanpa izin; tutup app resmi/instance lain dulu. README dapat
   bagian Troubleshooting untuk banner ini.
+- **Tab browser internal hitam**: investigasi REA preload resmi —
+  browser internal adalah WebContentsView guest Electron
+  (`electronNative.wcvBrowser`) + `actuatorProxy`, dan computer
+  preview (`agyComputerPreview.open`) me-reject
+  `SIDECAR_MISSING: ...` bila sidecar tidak ada. Shim lama tidak
+  punya `wcvBrowser`/`actuatorProxy` sama sekali dan
+  `agyComputerPreview.open` resolve null, jadi pane menunggu
+  hitam tanpa keterangan. Sekarang bridge itu ada dan menolak
+  jujur `SIDECAR_MISSING` (pane menampilkan error), navigasi URL
+  browser internal dibuka di browser default sekali per URL.
+  Kunci navigasi top-level host tidak dilonggarkan; iframe bukan
+  jalur aman (google.com menolak di-frame). README mencatat
+  keterbatasan browser/computer-use ini apa adanya.
 - Tes: Ctrl+ beberapa kali (indikator naik 110%, 120%, …), Ctrl-
   turun, Ctrl+0 kembali 100%, tutup/buka lagi zoom tetap;
   jalankan AgyHost.exe kedua kali — jendela pertama fokus, tidak

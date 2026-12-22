@@ -605,6 +605,20 @@ pub fn build_shim(config: &ShimConfig) -> String {
       return function () {{}};
     }};
   }}
+  // Untuk bridge yang UI-nya menunggu hasil (browser internal,
+  // computer preview): resolve nilai kosong membuat pane hitam
+  // hang tanpa keterangan. Preload resmi me-reject dengan kode
+  // stabil ("SIDECAR_MISSING: ...") yang bisa ditampilkan pane;
+  // tiru itu supaya UI menampilkan error, bukan hitam selamanya.
+  function __agyRejectStub(name) {{
+    return function () {{
+      var message = "SIDECAR_MISSING: " + name +
+        " belum didukung AgyHost (host Rust tanpa actuator Electron). " +
+        "Buka URL-nya di browser default saja.";
+      devlog("bridge-stub", message);
+      return Promise.reject(new Error(message));
+    }};
+  }}
 
   // nativeStorage resmi: getItems() -> Promise<object semua item>,
   // updateItems(changes) merge (null = hapus), onChanged(cb) ->
@@ -722,13 +736,18 @@ pub fn build_shim(config: &ShimConfig) -> String {
     forgetRecentHost: __agyStub("sshRemote.forgetRecentHost", undefined),
     connect: __agyStub("sshRemote.connect", {{ ok: false, code: "UNSUPPORTED", message: "SSH remote belum didukung AgyHost" }})
   }});
+  // Computer preview resmi: open() me-reject "SIDECAR_MISSING: ..."
+  // bila sidecar tidak ada, pane menampilkan error itu. Stub lama
+  // resolve null membuat pane menunggu hitam; sekarang reject jujur.
   window.agyComputerPreview = Object.freeze({{
-    open: __agyStub("agyComputerPreview.open", null),
+    open: __agyRejectStub("agyComputerPreview.open"),
     answer: __agyStub("agyComputerPreview.answer", undefined),
     renew: __agyStub("agyComputerPreview.renew", undefined),
     close: __agyStub("agyComputerPreview.close", undefined),
-    getActive: __agyStub("agyComputerPreview.getActive", null),
-    onActive: __agySubscribe("agyComputerPreview.onActive")
+    getActive: __agyStub("agyComputerPreview.getActive", false),
+    onActive: __agySubscribe("agyComputerPreview.onActive"),
+    getActiveAgents: __agyStub("agyComputerPreview.getActiveAgents", []),
+    onActiveAgents: __agySubscribe("agyComputerPreview.onActiveAgents")
   }});
 
   // ---- Zoom (v0.3.1): Ctrl+ / Ctrl- / Ctrl+0 ----
@@ -861,7 +880,68 @@ pub fn build_shim(config: &ShimConfig) -> String {
     showContextMenu: __agyStub("electronNative.showContextMenu", null),
     closeContextMenu: __agyStub("electronNative.closeContextMenu", undefined),
     listChromeProfiles: __agyStub("electronNative.listChromeProfiles", []),
-    scriptJailProtocol: 0
+    scriptJailProtocol: 0,
+    // Browser internal resmi = WebContentsView guest Electron
+    // (electronNative.wcvBrowser) + actuatorProxy ke sidecar.
+    // Host Rust/WebView2 tidak punya guest itu; tanpa bridge ini
+    // tab browser UI menunggu hitam (kasus google.com hitam).
+    // Jawab jujur: acquire/show/navigate reject SIDECAR_MISSING
+    // supaya pane menampilkan error, dan navigate membuka URL di
+    // browser default sekali per URL sebagai jalur yang benar.
+    wcvBrowser: Object.freeze({{
+      isThreeLayerStack: false,
+      acquire: __agyRejectStub("electronNative.wcvBrowser.acquire"),
+      show: __agyRejectStub("electronNative.wcvBrowser.show"),
+      hide: __agyStub("electronNative.wcvBrowser.hide", undefined),
+      setBounds: __agyStub("electronNative.wcvBrowser.setBounds", undefined),
+      setThemeColor: __agyStub("electronNative.wcvBrowser.setThemeColor", undefined),
+      setPinned: __agyStub("electronNative.wcvBrowser.setPinned", undefined),
+      setAgentControlling: __agyStub("electronNative.wcvBrowser.setAgentControlling", undefined),
+      setOverlayActive: __agyStub("electronNative.wcvBrowser.setOverlayActive", undefined),
+      setPortalOverlayOpen: __agyStub("electronNative.wcvBrowser.setPortalOverlayOpen", undefined),
+      elevate: __agyRejectStub("electronNative.wcvBrowser.elevate"),
+      setDragOver: __agyStub("electronNative.wcvBrowser.setDragOver", undefined),
+      demote: __agyStub("electronNative.wcvBrowser.demote", undefined),
+      find: __agyRejectStub("electronNative.wcvBrowser.find"),
+      stopFind: __agyStub("electronNative.wcvBrowser.stopFind", undefined),
+      focusHub: __agyStub("electronNative.wcvBrowser.focusHub", undefined),
+      navigate: function (tabKey, url) {{
+        var target = String(url || "");
+        devlog("bridge-stub", "browser internal belum didukung AgyHost; " +
+          "buka di browser default: " + __agyPathOnly(target));
+        if (/^https?:\/\//.test(target) &&
+            window.__agyWcvOpened !== target) {{
+          window.__agyWcvOpened = target;
+          ipc("openUrl:" + target);
+        }}
+        return Promise.reject(new Error(
+          "SIDECAR_MISSING: browser internal belum didukung AgyHost; " +
+          "URL dibuka di browser default."));
+      }},
+      control: __agyRejectStub("electronNative.wcvBrowser.control"),
+      sendMouse: __agyRejectStub("electronNative.wcvBrowser.sendMouse"),
+      sendKey: __agyRejectStub("electronNative.wcvBrowser.sendKey"),
+      insertText: __agyRejectStub("electronNative.wcvBrowser.insertText"),
+      setViewportSize: __agyStub("electronNative.wcvBrowser.setViewportSize", undefined),
+      capturePage: __agyRejectStub("electronNative.wcvBrowser.capturePage"),
+      dispose: __agyStub("electronNative.wcvBrowser.dispose", undefined),
+      onGuestEvent: __agySubscribe("electronNative.wcvBrowser.onGuestEvent"),
+      onZOrderChanged: __agySubscribe("electronNative.wcvBrowser.onZOrderChanged"),
+      onShortcutForwarded: __agySubscribe("electronNative.wcvBrowser.onShortcutForwarded"),
+      onCursorChanged: __agySubscribe("electronNative.wcvBrowser.onCursorChanged"),
+      pushCursorState: __agyStub("electronNative.wcvBrowser.pushCursorState", undefined),
+      onRemoteControlCommand: __agySubscribe("electronNative.wcvBrowser.onRemoteControlCommand"),
+      ackRemoteControlCommand: __agyStub("electronNative.wcvBrowser.ackRemoteControlCommand", undefined),
+      reclaimRemoteControl: __agyRejectStub("electronNative.wcvBrowser.reclaimRemoteControl")
+    }}),
+    actuatorProxy: Object.freeze({{
+      unary: __agyRejectStub("electronNative.actuatorProxy.unary"),
+      startStream: function () {{
+        devlog("bridge-stub", "electronNative.actuatorProxy.startStream belum didukung AgyHost");
+      }},
+      cancelStream: function () {{}},
+      onStreamEvent: __agySubscribe("electronNative.actuatorProxy.onStreamEvent")
+    }})
   }});
 
   // Mic: teruskan ke izin WebView2/Windows apa adanya, jangan klaim
@@ -1020,6 +1100,15 @@ mod tests {
         // Peringatan konflik conversation (v0.3.1).
         assert!(shim.contains("window.__agyHostWarn"));
         assert!(shim.contains("agyhost-conflict-warning"));
+        // Browser internal/computer preview (v0.3.1): reject jujur
+        // SIDECAR_MISSING, bukan resolve kosong yang bikin pane
+        // hitam hang; navigate membuka browser default.
+        assert!(shim.contains("__agyRejectStub"));
+        assert!(shim.contains("SIDECAR_MISSING"));
+        assert!(shim.contains("wcvBrowser: Object.freeze"));
+        assert!(shim.contains("actuatorProxy: Object.freeze"));
+        assert!(shim.contains("open: __agyRejectStub(\"agyComputerPreview.open\")"));
+        assert!(shim.contains("browser internal belum didukung AgyHost"));
     }
 
     #[test]
