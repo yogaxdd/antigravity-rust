@@ -21,7 +21,7 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.4** (overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
+Status: **v0.2.5** (logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
 port HTTPS UI core, bukan port HTTP RPC; v0.2.1: self-update dari
 GitHub Releases + system tray + perintah `antigravity` dari cmd;
 v0.2: fast switch account + auto-provision core).
@@ -80,8 +80,8 @@ perlu** diinstall manual dulu — lihat auto-provision di bawah.
    tombol buka halaman download resmi + Coba lagi sebagai fallback
    manual. Installer sementara disimpan di
    `%LOCALAPPDATA%\AgyHost\downloads\` dan dihapus setelah selesai.
-4. Jendela "Antigravity" langsung terbuka dengan splash gelap inline
-   (logo orbit+A buatan sendiri, status Bahasa Indonesia). Core di-spawn
+4. Jendela "Antigravity" langsung terbuka dengan splash gradien merah api inline
+   (logo A kiriman pemilik repo, status Bahasa Indonesia). Core di-spawn
    di background dengan flag yang sama seperti host Electron resmi
    (`--standalone`, `--https_server_port 0`, `--csrf_token <uuid>`,
    `--app_data_dir antigravity`, `--enable_sidecars`, dll), port loopback
@@ -300,11 +300,11 @@ Semua baris devlog juga masuk log host
 menu tray **Buka log host**. DevTools WebView2 bisa dibuka dari menu
 tray **DevTools** atau flag `--devtools`.
 
-## Belum terverifikasi (v0.2.4)
+## Belum terverifikasi (v0.2.5)
 
 Sudah terbukti dari tes LOQ: jendela terbuka, core spawn, dan port
 HTTP RPC core membalas `unauthorized` di root (v0.2.1 black screen).
-Sisanya baru terbukti setelah tes v0.2.4 di LOQ:
+Sisanya baru terbukti setelah tes v0.2.5 di LOQ:
 
 - **Auto-provision core**: resolusi URL dari halaman download/feed,
   unduhan + progres, verifikasi Authenticode Google LLC, dan install
@@ -362,7 +362,7 @@ src/splash.rs splash, pemilih profil, provision, error, banner update
 src/update.rs self-update dari GitHub Releases (semver, digest SHA-256)
 src/tray.rs   system tray Win32 (menu, tutup ke tray)
 src/cli.rs    shim perintah antigravity/agyhost + PATH user
-assets/       ikon orbit+A buatan sendiri (.ico exe + .rgba jendela)
+assets/       logo A kiriman pemilik repo di atas latar merah api (.ico exe, .png, .rgba jendela)
 build.rs      pasang ikon exe Windows via winresource
 src/shim.rs   shim JS bridge (config, storage, updater no-op, mic)
 src/win.rs    job object, FileVersionInfo, ShellExecute, message box

@@ -1,5 +1,5 @@
 fn main() {
-    // Ikon exe Windows (assets/icon.ico, dibuat sendiri). Di platform
+    // Ikon exe Windows (assets/icon.ico, logo kiriman pemilik repo di atas latar merah api). Di platform
     // lain build.rs ini no-op.
     #[cfg(windows)]
     {

@@ -1,5 +1,18 @@
 # Changelog AgyHost
 
+## v0.2.5 — 22 Des 2026
+
+- **Logo baru + latar merah api** (permintaan Yoga: gambar logo A
+  gradien kirimannya sendiri, "background merah api ya"). Latar putih
+  gambar dibuat transparan (feather anti-halo), logo dipasang di atas
+  gradien merah api membulat untuk ikon exe (winresource, .ico
+  16–256), ikon jendela, dan ikon tray.
+- Splash, pemilih akun, halaman provision, dan halaman error kini
+  berlatar gradien merah api gelap (bukan hitam polos) dengan logo A
+  yang sama di-embed sebagai data URI PNG 192px; teks putih tetap
+  kontras, kartu/tombol disesuaikan tema api. Banner update ikut
+  tema merah api. Logo lama orbit+A buatan sendiri pensiun.
+
 ## v0.2.4 — 22 Des 2026
 
 - **Overlay devlog** (permintaan Yoga sesudah UI masih blackscreen

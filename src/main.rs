@@ -622,7 +622,7 @@ fn main() {
     let mut web_context = WebContext::new(Some(data_dir.join("webview2")));
     let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_html(initial_html)
-        .with_background_color((16, 16, 16, 255))
+        .with_background_color((43, 3, 6, 255))
         .with_initialization_script_for_main_only(shim_js, true)
         .with_devtools(true) // selalu aktif: tray DevTools + --devtools sama-sama membuka
         .with_autoplay(true)
