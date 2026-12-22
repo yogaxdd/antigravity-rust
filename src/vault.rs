@@ -811,6 +811,15 @@ mod tests {
     }
 
     #[test]
+    fn import_9router_antigravity_dummy() {
+        let raw = r#"[{"provider":"antigravity","accessToken":"dummy-access","refreshToken":"dummy-refresh-9router","expiresAt":123,"scope":"openid email","projectId":"aicode-consumers","email":"sembilan@example.com","name":"Sembilan","priority":1,"isActive":true}]"#;
+        let accounts = parse_import_json(raw);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].email, "sembilan@example.com");
+        assert_eq!(accounts[0].refresh_token, "dummy-refresh-9router");
+    }
+
+    #[test]
     fn import_json_email_refresh_dummy() {
         // Token dummy palsu, bukan token asli siapa pun.
         let raw = r#"[
@@ -1372,13 +1381,4 @@ pub fn export_tools_json(accounts: &[AccountVault]) -> String {
         })
         .collect();
     format!("[{}]", rows.join(","))
-
-    #[test]
-    fn import_9router_antigravity_dummy() {
-        let raw = r#"[{"provider":"antigravity","accessToken":"dummy-access","refreshToken":"dummy-refresh-9router","expiresAt":123,"scope":"openid email","projectId":"aicode-consumers","email":"sembilan@example.com","name":"Sembilan","priority":1,"isActive":true}]"#;
-        let accounts = parse_import_json(raw);
-        assert_eq!(accounts.len(), 1);
-        assert_eq!(accounts[0].email, "sembilan@example.com");
-        assert_eq!(accounts[0].refresh_token, "dummy-refresh-9router");
-    }
 }
