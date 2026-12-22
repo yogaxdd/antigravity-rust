@@ -394,8 +394,10 @@ Presence art asset bernama **`rustivity`** di Discord Developer
 Portal, app Rustivity, Rich Presence, Art Assets (logo A api,
 minimal 512x512).
 
-Activity: details = nama project/workspace aktif (fallback
-"Workspace"), state = model aktif dari model picker (fallback profil + versi), tombol
+Activity: details = nama project/workspace aktif saja dari
+breadcrumb header (bukan nama conversation/chat; fallback
+"Workspace"), state = model aktif persis label model picker di
+area input bawah (fallback profil + versi), tombol
 **Get Rustivity** ke repo ini, waktu mulai. Nama profil saja,
 tanpa email/isi conversation. Discord mati tidak memblokir UI;
 koneksi IPC lokal dicoba ulang dengan backoff.

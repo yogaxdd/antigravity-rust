@@ -1,5 +1,18 @@
 # Changelog AgyHost
 
+## v0.3.8 — 22 Des 2026
+
+- **Discord RPC project + model beneran**: details hanya nama
+  project/workspace aktif dari breadcrumb header
+  ("GensEx / Casual Greeting" -> "GensEx") atau document.title
+  ("Judul chat - Project - Antigravity" -> project), bukan nama
+  conversation/chat. State = model aktif persis label model
+  picker area input bawah (contoh "Gemini Helium Medium"),
+  terupdate saat project/model berubah (MutationObserver +
+  interval 2 detik). Devlog baris `rpc project=... sumber=...`
+  dan `rpc model=...` buat diagnosis. Fallback "Workspace" /
+  profil + versi hanya bila benar-benar tidak terdeteksi.
+
 ## v0.3.7 — 22 Des 2026
 
 - **Ikon A gradien api**: logo A kiriman pemilik repo di-recolor
