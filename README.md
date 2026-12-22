@@ -124,13 +124,27 @@ Sejak v0.4.1 switch account adalah **token-swap satu folder**
   array berisi objek `email` + `refresh_token`. Account manager
   menampilkan email akun. Import hanya dari file, jangan tempel
   token di chat.
-- **Tambah akun**: token akun sekarang disimpan, token aktif
-  dikosongkan, core restart ke layar login. Sesudah login akun
-  baru, tokennya otomatis tersimpan ke vault akun itu.
+- **Tambah akun**: token akun sekarang disimpan ke vault-nya,
+  semua kandidat token aktif dihapus dan diverifikasi hilang,
+  core restart wajib sampai layar login Welcome to Rustivity.
+  Badge Belum login sampai login baru; email kartu hanya berubah
+  sesudah login baru di layar login akun itu. Snapshot token
+  hanya untuk email signed-in yang sama dengan email terikat.
+  Akun beremail sama ditandai "Email sama dengan akun lain".
+- **Export token**: tombol per akun + Export semua token di
+  account manager, format JSON array `{email, refresh_token}`
+  kompatibel Antigravity Tools lewat dialog simpan Windows,
+  dengan konfirmasi dan peringatan keras: file plaintext berisi
+  kredensial, jangan share/upload/kirim ke chat. Bila vault
+  hanya byte token core tanpa refresh_token terparse, host
+  menjelaskan jujur dan menawarkan export vault terenkripsi
+  DPAPI terpisah (hanya user Windows yang sama). Nilai token
+  tidak pernah masuk log.
 - **Migrasi profil lama**: token dari home terisolasi profil
   tambahan versi lama diimpor ke vault bila ada; folder profil
   lama tidak dihapus otomatis.
-- **Hapus akun** = hapus vault-nya saja. Akun utama tidak bisa
+- **Hapus akun** = hapus vault + file token legacy-nya agar
+  tidak bangkit bila slug dibuat ulang. Akun utama tidak bisa
   dihapus.
 
 > **Peringatan keamanan jujur:** desain token-swap berarti host

@@ -111,6 +111,7 @@ enum UserEvent {
     AddProfile(String),
     DeleteProfile(String),
     ImportProfiles(String),
+    ExportProfiles(String),
     ProvisionDownload,
     SnapshotToken(u64),
     WindowControl(String),
@@ -449,8 +450,9 @@ fn account_cards(state: &HostState) -> Vec<profile::AccountCard> {
         &state.data_dir,
         real_home().as_deref(),
     );
-    // UI signed_in menang atas vault kosong (v0.4.2).
-    if state.ui_signed_in {
+    // UI signed_in menang atas vault kosong, kecuali akun baru
+    // yang masih menunggu login: signed-in lama tidak menandai.
+    if state.ui_signed_in && !state.awaiting_login {
         for card in &mut cards {
             if card.profile.slug == state.current.slug {
                 card.login = profile::LoginStatus::LoggedIn;
@@ -478,9 +480,10 @@ fn sync_tray_accounts(state: &HostState) {
 /// Status login akun token-swap: vault akun ada, atau token aktif
 /// sedang terikat akun ini. Bukan kandidat home terisolasi lama.
 fn login_status_of(state: &HostState, slug: &str) -> profile::LoginStatus {
-    if (slug == state.current.slug && state.ui_signed_in)
+    if (slug == state.current.slug && state.ui_signed_in && !state.awaiting_login)
         || vault::vault_exists(&state.data_dir, slug)
         || (slug == state.token_owner
+            && !state.awaiting_login
             && real_home()
                 .map(|h| vault::active_token_exists(&h))
                 .unwrap_or(false))
@@ -682,6 +685,16 @@ struct HostState {
     ui_login_screen: bool,
     /// Ringkasan kandidat token terakhir yang di-log (anti spam).
     last_token_candidates: String,
+    /// Email terikat akun current (vault/profil), kosong bila baru.
+    bound_email: String,
+    /// Email signed-in terakhir dari UI current (tidak di-log).
+    signed_in_email: String,
+    /// Akun current tanpa vault wajib lewat layar login dulu.
+    awaiting_login: bool,
+    /// Layar login benar-benar terlihat pada spawn current.
+    login_screen_seen: bool,
+    /// Retry clear bila akun baru langsung signed-in lama.
+    fresh_clear_retries: u8,
 }
 
 impl HostState {
@@ -799,6 +812,21 @@ impl HostState {
     /// adanya, DPAPI). Dipanggil sesudah core mati / berkala sesudah
     /// login, supaya token hasil login akun baru tersimpan.
     fn snapshot_active_token(&mut self, slug: &str) -> Result<bool, String> {
+        // Akun baru menunggu login / email signed-in tidak sama
+        // dengan email terikat: jangan snapshot token lama ke vault.
+        if slug == self.current.slug
+            && !vault::snapshot_allowed(
+                self.awaiting_login,
+                &self.bound_email,
+                &self.signed_in_email,
+            )
+            && (self.awaiting_login || !self.signed_in_email.is_empty())
+        {
+            host_log!(
+                "snapshot token akun {slug} dilewati: belum login baru terikat email yang sama"
+            );
+            return Ok(false);
+        }
         let Some(home) = real_home() else {
             return Err("Home user tidak diketahui (USERPROFILE kosong).".into());
         };
@@ -855,52 +883,108 @@ impl HostState {
         // Migrasi token home terisolasi lama -> vault (folder lama
         // tidak dihapus).
         let slugs: Vec<String> = self.store.profiles.iter().map(|p| p.slug.clone()).collect();
-        for slug in vault::migrate_legacy_profiles(&self.data_dir, &slugs, vault::dpapi_encrypt) {
+        let target_for_migration = self.current.slug.clone();
+        for slug in vault::migrate_legacy_profiles_except(
+            &self.data_dir,
+            &slugs,
+            &target_for_migration,
+            vault::dpapi_encrypt,
+        ) {
             host_log!("migrasi token profil lama {slug} -> vault (folder lama tidak dihapus)");
         }
         let previous = self.token_owner.clone();
         let target = self.current.slug.clone();
+        host_log!("urutan switch/tambah akun: target={target} previous={previous}");
+        if previous != target && self.store.find(&previous).is_some() {
+            if self.ui_signed_in && !self.awaiting_login {
+                if self.snapshot_active_token(&previous)? {
+                    host_log!("token akun lama {previous} di-snapshot ke vault sebelum switch");
+                }
+            } else {
+                host_log!("snapshot akun lama {previous} dilewati: UI belum signed-in terikat");
+            }
+        }
+        // Backup hanya token akun lama yang signed-in terikat;
+        // residu sesi lama akun baru tidak boleh jadi rollback.
         if previous != target
             && self.store.find(&previous).is_some()
-            && self.snapshot_active_token(&previous)?
+            && self.ui_signed_in
+            && !self.awaiting_login
         {
-            host_log!("token akun {previous} di-snapshot ke vault sebelum switch");
+            let backup = vault::backup_path(&self.data_dir);
+            let _ = vault::snapshot_best_token(
+                &home,
+                &backup,
+                vault::dpapi_encrypt,
+                vault::dpapi_decrypt,
+            );
         }
-        // Backup token aktif sebelum injeksi (rollback spawn gagal).
-        let backup = vault::backup_path(&self.data_dir);
-        let _ =
-            vault::snapshot_best_token(&home, &backup, vault::dpapi_encrypt, vault::dpapi_decrypt);
         if vault::vault_exists(&self.data_dir, &target) {
             if previous == target && vault::active_token_exists(&home) {
                 // Akun sama: token aktif mungkin hasil rotasi core,
                 // refresh vault-nya, jangan injeksi versi lama.
                 let _ = self.snapshot_active_token(&target);
             } else {
-                vault::clear_active_tokens(&home)?;
+                let report = vault::clear_active_tokens_report(&home)?;
+                host_log!(
+                    "kandidat token dihapus sebelum injeksi {}: {} (sudah hilang {}, sisa {})",
+                    target,
+                    if report.removed.is_empty() {
+                        "(tidak ada)".into()
+                    } else {
+                        report.removed.join(", ")
+                    },
+                    report.already_missing,
+                    report.remaining.len()
+                );
                 let primary = home.join(".gemini").join("jetski-standalone-oauth-token");
                 let vault_file = vault::vault_path(&self.data_dir, &target)
                     .ok_or_else(|| format!("Slug akun tidak aman: {target}"))?;
                 vault::inject_vault(&vault_file, &primary, vault::dpapi_decrypt)?;
                 host_log!("token akun {target} diinjeksi dari vault; core di-restart");
             }
-        } else if previous != target {
-            // Akun baru / vault belum ada: kosongkan token aktif
-            // supaya core menampilkan layar login akun tujuan.
-            vault::clear_active_tokens(&home)?;
-            host_log!("vault akun {target} belum ada; token aktif dikosongkan buat login");
-        } else if vault::active_token_exists(&home) {
-            // Start pertama: token aktif jadi vault akun ini.
-            if self.snapshot_active_token(&target)? {
-                host_log!("token aktif disimpan sebagai vault akun {target}");
-            }
+            self.awaiting_login = false;
+            self.bound_email = vault::vault_path(&self.data_dir, &target)
+                .and_then(|path| vault::load_account_vault(&path, vault::dpapi_decrypt).ok())
+                .map(|account| account.email)
+                .filter(|email| !email.is_empty())
+                .unwrap_or_else(|| self.current.email.clone());
+        } else if previous != target || self.awaiting_login {
+            // Akun baru / switch tanpa vault: hapus SEMUA kandidat,
+            // verifikasi hilang, wajib layar login Welcome to Rustivity.
+            let report = vault::clear_active_tokens_report(&home)?;
+            host_log!(
+                "tambah/switch akun tanpa vault {target}: kandidat token dihapus [{}], sudah hilang {}, sisa {}; spawn core wajib layar login",
+                if report.removed.is_empty() {
+                    "tidak ada".into()
+                } else {
+                    report.removed.join(", ")
+                },
+                report.already_missing,
+                report.remaining.len()
+            );
+            self.awaiting_login = true;
+            self.bound_email.clear();
+            self.current.email.clear();
+            self.store.set_email(&target, "");
+            self.save_store();
+        } else {
+            // Start pertama akun lama: jangan snapshot sebelum UI
+            // signed-in membuktikan email terikat akun ini.
+            self.awaiting_login = false;
+            self.bound_email = self.current.email.clone();
+            host_log!("start akun {target} tanpa vault; snapshot menunggu signed-in UI");
         }
         self.ui_signed_in = false;
         self.ui_login_screen = false;
-        self.pending_rollback = if previous != target {
-            Some(previous)
-        } else {
-            None
-        };
+        self.login_screen_seen = false;
+        self.signed_in_email.clear();
+        self.pending_rollback =
+            if previous != target && self.store.find(&previous).is_some() && !self.awaiting_login {
+                Some(previous)
+            } else {
+                None
+            };
         self.token_owner = target;
         Ok(())
     }
@@ -1139,6 +1223,11 @@ fn main() {
         ui_signed_in: false,
         ui_login_screen: false,
         last_token_candidates: String::new(),
+        bound_email: String::new(),
+        signed_in_email: String::new(),
+        awaiting_login: false,
+        login_screen_seen: false,
+        fresh_clear_retries: 0,
     };
     if state.discord_rpc && !state.discord_client_id.trim().is_empty() {
         state.discord = Some(discord::start(
@@ -1238,6 +1327,9 @@ fn main() {
             } else if let Some(raw) = body.strip_prefix("profile:import:") {
                 host_log!("ipc profile:import (isi file tidak dicatat)");
                 let _ = ipc_proxy.send_event(UserEvent::ImportProfiles(percent_decode(raw)));
+            } else if let Some(slug) = body.strip_prefix("profile:export:") {
+                host_log!("ipc profile:export slug={slug} (nilai token tidak dicatat)");
+                let _ = ipc_proxy.send_event(UserEvent::ExportProfiles(slug.to_string()));
             } else if let Some(slug) = body.strip_prefix("profile:delete:") {
                 host_log!("ipc profile:delete slug={slug}");
                 let _ = ipc_proxy.send_event(UserEvent::DeleteProfile(slug.to_string()));
@@ -1669,7 +1761,11 @@ fn main() {
                 apply_conflict_warning!();
             }
             Event::UserEvent(UserEvent::SnapshotToken(generation)) => {
-                if generation == state.generation && state.running.is_some() {
+                if generation == state.generation
+                    && state.running.is_some()
+                    && state.ui_signed_in
+                    && !state.awaiting_login
+                {
                     let had_vault = vault::vault_exists(&state.data_dir, &state.current.slug);
                     match state.snapshot_active_token(&state.current.slug.clone()) {
                         Ok(true) if !had_vault => {
@@ -1830,7 +1926,8 @@ fn main() {
             },
             Event::UserEvent(UserEvent::AddProfile(name)) => match state.store.add(&name) {
                 Ok(profile) => {
-                    host_log!("profil baru dibuat: {} [{}]", profile.name, profile.slug);
+                    host_log!("urutan tambah akun: profil baru dibuat {} [{}], badge Belum login sampai login baru", profile.name, profile.slug);
+                    state.fresh_clear_retries = 0;
                     state.save_store();
                     if !confirm_leave_login(&state, &profile.slug) {
                         host_log!("tambah akun dibuat tapi switch dibatalkan user");
@@ -1856,6 +1953,138 @@ fn main() {
                     ));
                 }
             },
+
+            Event::UserEvent(UserEvent::ExportProfiles(which)) => {
+                // Export token: konfirmasi keras, dialog simpan,
+                // nilai token tidak pernah masuk log.
+                let profiles: Vec<profile::Profile> = if which == "all" {
+                    state.store.all_profiles()
+                } else {
+                    state.store.find(&which).into_iter().collect()
+                };
+                if profiles.is_empty() {
+                    win::message_box("Rustivity — export token", "Akun tidak ditemukan.");
+                    return;
+                }
+                let mut accounts = Vec::new();
+                let mut encrypted_entries = Vec::new();
+                let mut missing_refresh = Vec::new();
+                for prof in &profiles {
+                    let Some(vault_file) = vault::vault_path(&state.data_dir, &prof.slug)
+                    else {
+                        continue;
+                    };
+                    match vault::load_account_vault(&vault_file, vault::dpapi_decrypt) {
+                        Ok(account) => {
+                            let email = if account.email.is_empty() {
+                                prof.email.clone()
+                            } else {
+                                account.email.clone()
+                            };
+                            if account.refresh_token.is_empty() {
+                                missing_refresh.push(prof.name.clone());
+                                if let Ok(blob) = std::fs::read(&vault_file) {
+                                    encrypted_entries.push((prof.slug.clone(), email, blob));
+                                }
+                            } else {
+                                accounts.push(vault::AccountVault {
+                                    email,
+                                    refresh_token: account.refresh_token,
+                                    core_token_b64: String::new(),
+                                });
+                            }
+                        }
+                        Err(_) => missing_refresh.push(prof.name.clone()),
+                    }
+                }
+                if accounts.is_empty() && encrypted_entries.is_empty() {
+                    win::message_box(
+                        "Rustivity — export token",
+                        "Tidak ada vault token untuk akun ini. Login dulu akunnya, lalu export lagi.",
+                    );
+                    return;
+                }
+                if !accounts.is_empty() {
+                    if !win::confirm_box(
+                        "Rustivity — export token PLAINTEXT",
+                        "PERINGATAN KERAS: file export berisi refresh_token PLAINTEXT, yaitu kredensial login akun Google kamu.\n\nSiapa pun yang punya file ini bisa memakai akunmu. Jangan share, jangan upload, jangan kirim ke chat. Simpan hanya di tempat aman dan hapus sesudah dipakai.\n\nTetap export?",
+                    ) {
+                        host_log!("export token dibatalkan user sesudah peringatan plaintext");
+                        return;
+                    }
+                    let default_name = if which == "all" {
+                        "rustivity-tokens.json"
+                    } else {
+                        "rustivity-token.json"
+                    };
+                    if let Some(path) = win::save_file_dialog(default_name, "JSON token") {
+                        match std::fs::write(&path, vault::export_tools_json(&accounts)) {
+                            Ok(()) => {
+                                host_log!(
+                                    "export token plaintext selesai: {} akun (nilai tidak dicatat)",
+                                    accounts.len()
+                                );
+                                win::message_box_info(
+                                    "Rustivity — export token",
+                                    &format!(
+                                        "Export {} akun selesai ke:\n{}\n\nFile ini plaintext berisi kredensial. Jangan share.",
+                                        accounts.len(),
+                                        path.display()
+                                    ),
+                                );
+                            }
+                            Err(e) => win::message_box(
+                                "Rustivity — export token gagal",
+                                &format!("Gagal menulis file export: {e}"),
+                            ),
+                        }
+                    }
+                }
+                if !missing_refresh.is_empty() {
+                    let names = missing_refresh.join(", ");
+                    if encrypted_entries.is_empty() {
+                        win::message_box(
+                            "Rustivity — export token",
+                            &format!(
+                                "Akun {names} tidak punya refresh_token yang terparse di vault, jadi tidak bisa export format Antigravity Tools secara jujur."
+                            ),
+                        );
+                    } else if win::confirm_box(
+                        "Rustivity — export vault terenkripsi",
+                        &format!(
+                            "Akun {names} hanya punya byte token core di vault, refresh_token-nya tidak terparse, jadi tidak bisa export JSON Antigravity Tools.\n\nExport vault terenkripsi DPAPI terpisah? File itu hanya bisa dibuka user Windows yang sama di PC ini, tetap jangan share.\n\nExport vault terenkripsi?"
+                        ),
+                    ) {
+                        if let Some(path) =
+                            win::save_file_dialog("rustivity-vault-encrypted.json", "Vault DPAPI")
+                        {
+                            match std::fs::write(
+                                &path,
+                                vault::export_encrypted_vault_json(&encrypted_entries),
+                            ) {
+                                Ok(()) => {
+                                    host_log!(
+                                        "export vault DPAPI selesai: {} akun",
+                                        encrypted_entries.len()
+                                    );
+                                    win::message_box_info(
+                                        "Rustivity — export vault",
+                                        &format!(
+                                            "Export vault terenkripsi {} akun selesai ke:\n{}",
+                                            encrypted_entries.len(),
+                                            path.display()
+                                        ),
+                                    );
+                                }
+                                Err(e) => win::message_box(
+                                    "Rustivity — export vault gagal",
+                                    &format!("Gagal menulis file export: {e}"),
+                                ),
+                            }
+                        }
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::DeleteProfile(slug)) => {
                 // Konfirmasi eksplisit sudah di UI (confirm dialog).
                 // Profil aktif yang core-nya jalan: matikan core +
@@ -2064,24 +2293,77 @@ fn main() {
                 state.toggle_discord_rpc();
             }
             Event::UserEvent(UserEvent::AuthSignedIn(email)) => {
+                if state.awaiting_login && !state.login_screen_seen {
+                    // Akun baru langsung signed-in tanpa layar login =
+                    // sesi/token lama bocor. Jangan tandai/snapshot;
+                    // clear terverifikasi + restart core sekali-dua kali.
+                    host_log!(
+                        "PERINGATAN: akun baru {} langsung signed-in tanpa layar login; sesi lama ditolak, clear token + restart core",
+                        state.current.slug
+                    );
+                    if state.fresh_clear_retries < 2 {
+                        state.fresh_clear_retries += 1;
+                        state.stop_core(&allowed);
+                        state.token_owner = String::new();
+                        start_current!();
+                    } else {
+                        state.stop_core(&allowed);
+                        let _ = webview.load_html(&splash::picker_html(
+                            &account_cards(&state),
+                            Some("Akun baru masih terbaca login akun lama sesudah token dibersihkan. Tutup Antigravity resmi bila jalan, lalu klik akun ini lagi; devlog urutan tambah akun ada di log host."),
+                        ));
+                    }
+                    return;
+                }
+                if !state.bound_email.is_empty()
+                    && !email.is_empty()
+                    && !state.bound_email.eq_ignore_ascii_case(&email)
+                {
+                    host_log!(
+                        "PERINGATAN: signed-in UI email tidak sama dengan email terikat akun {}; snapshot dilewati",
+                        state.current.slug
+                    );
+                    state.signed_in_email = email;
+                    return;
+                }
                 if !state.ui_signed_in {
                     host_log!("UI core signed_in; akun {} ditandai Sudah login", state.current.slug);
                 }
                 state.ui_signed_in = true;
                 state.ui_login_screen = false;
+                state.awaiting_login = false;
+                state.fresh_clear_retries = 0;
                 if email.contains('@') && email.len() <= 254 {
-                    state.store.set_email(&state.current.slug.clone(), &email);
-                    state.save_store();
+                    state.signed_in_email = email.clone();
+                    // Email kartu hanya berubah bila login baru
+                    // terdeteksi sesudah layar login akun ini, atau
+                    // memang sudah terikat email yang sama. Signed-in
+                    // akun aktif tidak menyalin email ke akun tujuan.
+                    if state.login_screen_seen
+                        || state.bound_email.eq_ignore_ascii_case(&email)
+                    {
+                        state.bound_email = email.clone();
+                        state.current.email = email.clone();
+                        state.store.set_email(&state.current.slug.clone(), &email);
+                        state.save_store();
+                    } else {
+                        host_log!(
+                            "email signed-in tidak diikat ke akun {}: belum ada layar login akun ini",
+                            state.current.slug
+                        );
+                    }
                 }
                 let _ = state.snapshot_active_token(&state.current.slug.clone());
                 sync_tray_accounts(&state);
             }
             Event::UserEvent(UserEvent::AuthLoginScreen) => {
                 if !state.ui_login_screen {
-                    host_log!("layar login UI core tampil; core tidak dimatikan tanpa konfirmasi selama login");
+                    host_log!("layar login UI core tampil (Welcome to Rustivity); core tidak dimatikan tanpa konfirmasi selama login");
                 }
                 state.ui_login_screen = true;
+                state.login_screen_seen = true;
                 state.ui_signed_in = false;
+                state.signed_in_email.clear();
             }
             Event::UserEvent(UserEvent::RpcModel(model)) => {
                 if let Some(handle) = &state.discord {

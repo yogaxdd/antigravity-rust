@@ -173,6 +173,8 @@ pub struct AccountCard {
     /// Profil terakhir dipakai (dari profiles.json).
     pub is_last: bool,
     pub login: LoginStatus,
+    /// Email sama dengan akun lain: jangan klaim akun berbeda.
+    pub duplicate_email: bool,
 }
 
 /// Daftar kartu akun: default pertama, lalu tambahan urut nama,
@@ -183,10 +185,15 @@ pub fn account_cards(
     data_dir: &Path,
     real_home: Option<&Path>,
 ) -> Vec<AccountCard> {
-    store
-        .all_profiles()
-        .into_iter()
+    let profiles = store.all_profiles();
+    profiles
+        .iter()
+        .cloned()
         .map(|profile| {
+            let duplicate_email = !profile.email.is_empty()
+                && profiles.iter().any(|other| {
+                    other.slug != profile.slug && other.email.eq_ignore_ascii_case(&profile.email)
+                });
             // Token-swap v0.4.1: badge dari vault akun / token aktif
             // yang terikat akun current, bukan home terisolasi lama.
             let login = if crate::vault::vault_exists(data_dir, &profile.slug)
@@ -204,6 +211,7 @@ pub fn account_cards(
                 is_last: profile.slug == store.last_profile,
                 profile,
                 login,
+                duplicate_email,
             }
         })
         .collect()
@@ -574,9 +582,6 @@ impl ProfileStore {
     }
 
     pub fn set_email(&mut self, slug: &str, email: &str) {
-        if email.is_empty() {
-            return;
-        }
         if slug == DEFAULT_SLUG {
             self.default_email = email.to_string();
         } else if let Some(p) = self.profiles.iter_mut().find(|p| p.slug == slug) {

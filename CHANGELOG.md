@@ -1,5 +1,36 @@
 # Changelog AgyHost
 
+## v0.4.3 — 22 Des 2026
+
+- **Tambah akun tidak lagi bocor login akun lama**: akun baru /
+  switch ke akun tanpa vault menghapus SEMUA kandidat token core
+  hasil discovery, memverifikasi file benar-benar hilang (devlog
+  nama file + hasil), lalu spawn core wajib sampai layar login
+  Welcome to Rustivity. Badge tetap Belum login sampai login baru.
+- **Snapshot token hanya email terikat**: snapshot berkala dan
+  snapshot sebelum switch hanya untuk akun yang signed-in UI-nya
+  sama dengan email terikat akun itu. Token lama tidak pernah
+  di-snapshot ke vault akun baru sebelum login baru terdeteksi.
+- **Sesi lama ditolak**: akun baru yang langsung signed-in tanpa
+  layar login dianggap bocor; host tidak menandai/snapshot,
+  membersihkan token terverifikasi dan me-restart core.
+- **Email kartu tidak tertimpa akun aktif**: email hanya berubah
+  bila login baru terdeteksi sesudah layar login akun itu (atau
+  sudah terikat email yang sama). Akun dengan email sama ditandai
+  "Email sama dengan akun lain", tidak diklaim akun berbeda.
+- **Export token**: tombol Export token per akun + Export semua
+  token di account manager, format JSON array
+  `{email, refresh_token}` kompatibel Antigravity Tools, dialog
+  simpan Windows, konfirmasi + peringatan keras file plaintext
+  berisi kredensial jangan share. Vault yang hanya byte token
+  core tanpa refresh_token terparse dijelaskan jujur dan
+  ditawarkan export vault terenkripsi DPAPI terpisah. Nilai
+  token tidak pernah masuk log.
+- **Migrasi legacy sekali**: token home terisolasi lama tidak
+  bangkit lagi untuk slug yang dibuat ulang, dan tidak pernah
+  dimigrasikan ke akun target yang sedang dibuka. Hapus akun
+  juga menghapus file token legacy-nya.
+
 ## v0.4.2 — 22 Des 2026
 
 - **"Welcome to Antigravity" jadi "Welcome to Rustivity"** di

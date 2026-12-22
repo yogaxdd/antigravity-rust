@@ -827,6 +827,47 @@ pub fn ram_summary(processes: &[ProcInfo], own_pid: u32, core_pid: Option<u32>) 
     out
 }
 
+/// Dialog simpan file Windows. None = user batal.
+#[cfg(windows)]
+pub fn save_file_dialog(default_name: &str, filter_label: &str) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut buffer = vec![0u16; 32768];
+    let name_w = wide(default_name);
+    let copy_len = name_w.len().min(buffer.len() - 1);
+    buffer[..copy_len].copy_from_slice(&name_w[..copy_len]);
+    let filter: Vec<u16> = format!("{filter_label}\0*.json\0Semua file\0*.*\0\0")
+        .encode_utf16()
+        .collect();
+    let def_ext = wide("json");
+    let title = wide("Export token Rustivity — file berisi kredensial");
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = buffer.as_mut_ptr();
+    ofn.nMaxFile = buffer.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.lpstrDefExt = def_ext.as_ptr();
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(0);
+    if len == 0 {
+        return None;
+    }
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(
+        &buffer[..len],
+    )))
+}
+
+#[cfg(not(windows))]
+pub fn save_file_dialog(_default_name: &str, _filter_label: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

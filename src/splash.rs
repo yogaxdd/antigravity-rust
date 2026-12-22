@@ -266,11 +266,18 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
             r#"<span class="{login_class}">{}</span>"#,
             card.login.label()
         ));
+        if card.duplicate_email {
+            badges.push_str(r#"<span class="badge login-no">Email sama dengan akun lain</span>"#);
+        }
         let enter_label = if card.is_current || card.is_last {
             "Masuk"
         } else {
             "Switch"
         };
+        let export_btn = format!(
+            r#"<span class="del" title="Export token akun ini" onclick="event.stopPropagation();window.__agyHostPage.ipc('profile:export:{slug}')">Export token</span>"#,
+            slug = html_escape(&p.slug),
+        );
         let delete_btn = if p.is_default() {
             String::new()
         } else {
@@ -286,7 +293,7 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
 <div class="meta"><div class="name">{name}</div>
 <div class="sub">{sub}</div>
 <div class="badges">{badges}</div></div>
-{delete_btn}<button class="enter">{enter_label}</button></div>"#,
+{export_btn}{delete_btn}<button class="enter">{enter_label}</button></div>"#,
             slug = html_escape(&p.slug),
             initial = html_escape(&initial),
             name = html_escape(&p.name),
@@ -305,7 +312,7 @@ bersama untuk semua akun; yang diganti hanya token-nya (vault
 terenkripsi DPAPI), lalu core di-restart.</div>
 {notice_html}
 <div class="profiles">{rows}</div>
-<div class="add-title">Tambah akun</div>
+<button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button><div class="add-title">Tambah akun</div>
 <div class="add-row">
 <input id="agy-new-profile" type="text" maxlength="60"
        placeholder="Nama akun baru, mis. Akun kedua"
@@ -388,6 +395,7 @@ mod tests {
                 is_current: false,
                 is_last: false,
                 login: LoginStatus::LoggedIn,
+                duplicate_email: false,
             },
             AccountCard {
                 profile: Profile {
@@ -400,6 +408,7 @@ mod tests {
                 is_current: true,
                 is_last: true,
                 login: LoginStatus::NotLoggedIn,
+                duplicate_email: true,
             },
         ]
     }
@@ -445,6 +454,9 @@ mod tests {
         assert!(html.contains("Terakhir dipakai"));
         assert!(html.contains("Sudah login"));
         assert!(html.contains("Belum login"));
+        assert!(html.contains("Email sama dengan akun lain"));
+        assert!(html.contains("Export token"));
+        assert!(html.contains("Export semua token"));
         assert!(html.contains(">Masuk</button>"));
         assert!(html.contains(">Switch</button>"));
         assert!(html.contains("klik\nContinue") || html.contains("Continue"));

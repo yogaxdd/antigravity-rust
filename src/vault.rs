@@ -64,7 +64,9 @@ fn tokenish_name(name: &str) -> bool {
     (lower.contains("jetski")
         || lower.contains("oauth")
         || lower.contains("token")
-        || lower.contains("auth"))
+        || lower.contains("auth")
+        || lower.contains("credential")
+        || lower.contains("session"))
         && !lower.ends_with(".log")
         && !lower.contains("settings")
         && !lower.contains("keybindings")
@@ -81,6 +83,13 @@ fn scan_token_dir(dir: &Path, depth: usize, out: &mut Vec<TokenCandidate>) {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
+            let dir_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if matches!(
+                dir_name.as_str(),
+                "brain" | "projects" | "conversations" | "node_modules" | "cache" | "logs"
+            ) {
+                continue;
+            }
             scan_token_dir(&path, depth - 1, out);
         } else if meta.is_file() && meta.len() > 0 && meta.len() <= 5_000_000 {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -119,7 +128,7 @@ pub fn discover_token_candidates(real_home: &Path) -> Vec<TokenCandidate> {
             .join("Antigravity"),
         real_home.join("AppData").join("Local").join("Antigravity"),
     ] {
-        scan_token_dir(&dir, 3, &mut out);
+        scan_token_dir(&dir, 6, &mut out);
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out.dedup_by(|a, b| a.path == b.path);
@@ -209,28 +218,76 @@ pub fn inject_vault(vault_file: &Path, token_file: &Path, decrypt: CryptFn) -> R
     write_atomic(token_file, &account.core_token_bytes()?)
 }
 
-/// Hapus semua kandidat token aktif (buat layar login akun baru).
-/// Pemanggil wajib snapshot/backup dulu.
-pub fn clear_active_tokens(real_home: &Path) -> Result<(), String> {
+/// Laporan penghapusan token aktif: nama file + hasil saja,
+/// tanpa isi/path lengkap user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClearReport {
+    pub removed: Vec<String>,
+    pub already_missing: usize,
+    pub remaining: Vec<String>,
+}
+
+/// Hapus SEMUA kandidat token aktif hasil discovery dan verifikasi
+/// file benar-benar hilang. Pemanggil wajib snapshot/backup dulu.
+pub fn clear_active_tokens_report(real_home: &Path) -> Result<ClearReport, String> {
     let mut paths = active_token_candidates(real_home);
     for cand in discover_token_candidates(real_home) {
         if !paths.contains(&cand.path) {
             paths.push(cand.path);
         }
     }
-    for path in paths {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+    let mut report = ClearReport::default();
+    for path in &paths {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match std::fs::remove_file(path) {
+            Ok(()) => report.removed.push(name.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                report.already_missing += 1;
+            }
             Err(e) => {
-                return Err(format!(
-                    "Gagal menghapus token aktif {}: {e}",
-                    path.display()
-                ))
+                return Err(format!("Gagal menghapus token aktif {name}: {e}"));
             }
         }
+        if path.exists() {
+            report.remaining.push(name);
+        }
     }
-    Ok(())
+    for cand in discover_token_candidates(real_home) {
+        let name = cand
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if !report.remaining.contains(&name) {
+            report.remaining.push(name);
+        }
+    }
+    if !report.remaining.is_empty() {
+        return Err(format!(
+            "Token aktif belum bersih; kandidat masih ada: {}",
+            report.remaining.join(", ")
+        ));
+    }
+    Ok(report)
+}
+
+pub fn clear_active_tokens(real_home: &Path) -> Result<(), String> {
+    clear_active_tokens_report(real_home).map(|_| ())
+}
+
+/// Snapshot berkala hanya boleh untuk akun yang email signed-in
+/// UI-nya sama dengan email terikat akun itu. Akun baru yang
+/// menunggu login tidak pernah menerima snapshot token lama.
+pub fn snapshot_allowed(awaiting_login: bool, bound_email: &str, signed_in_email: &str) -> bool {
+    if awaiting_login || signed_in_email.is_empty() {
+        return false;
+    }
+    bound_email.is_empty() || bound_email.eq_ignore_ascii_case(signed_in_email)
 }
 
 pub fn delete_vault(data_dir: &Path, slug: &str) -> Result<(), String> {
@@ -238,19 +295,50 @@ pub fn delete_vault(data_dir: &Path, slug: &str) -> Result<(), String> {
         return Err(format!("Slug akun tidak aman: {slug}"));
     };
     match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Gagal menghapus vault akun {slug}: {e}")),
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Gagal menghapus vault akun {slug}: {e}")),
     }
+    // Cegah token home terisolasi lama bangkit lagi bila slug yang
+    // sama dibuat ulang. Hanya file tokennya, folder tidak disentuh.
+    if let Some(home) = profile::profile_home(data_dir, slug) {
+        let legacy = home.join(".gemini").join("jetski-standalone-oauth-token");
+        match std::fs::remove_file(&legacy) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "Vault terhapus, tapi token profil lama gagal dihapus: {e}"
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Migrasi profil lama: token di home terisolasi profil tambahan
 /// diimpor ke vault bila vault-nya belum ada. Folder profil lama
 /// TIDAK dihapus. Mengembalikan slug yang termigrasi.
 pub fn migrate_legacy_profiles(data_dir: &Path, slugs: &[String], encrypt: CryptFn) -> Vec<String> {
+    migrate_legacy_profiles_except(data_dir, slugs, "", encrypt)
+}
+
+/// Migrasi legacy hanya sekali dan tidak pernah untuk akun target
+/// yang sedang dibuka: akun baru/switch tanpa vault wajib layar
+/// login, bukan menerima token home terisolasi lama diam-diam.
+pub fn migrate_legacy_profiles_except(
+    data_dir: &Path,
+    slugs: &[String],
+    except_slug: &str,
+    encrypt: CryptFn,
+) -> Vec<String> {
+    let marker = tokens_root(data_dir).join(".legacy-migrated");
+    if marker.exists() {
+        return Vec::new();
+    }
     let mut migrated = Vec::new();
     for slug in slugs {
-        if slug == profile::DEFAULT_SLUG || vault_exists(data_dir, slug) {
+        if slug == profile::DEFAULT_SLUG || slug == except_slug || vault_exists(data_dir, slug) {
             continue;
         }
         let Some(home) = profile::profile_home(data_dir, slug) else {
@@ -264,6 +352,7 @@ pub fn migrate_legacy_profiles(data_dir: &Path, slugs: &[String], encrypt: Crypt
             migrated.push(slug.clone());
         }
     }
+    let _ = write_atomic(&marker, b"1");
     migrated
 }
 
@@ -408,10 +497,10 @@ mod tests {
         // Folder lama tidak dihapus, migrasi kedua no-op.
         assert!(legacy.exists());
         assert!(migrate_legacy_profiles(&data, &["akun-2".to_string()], stub_encrypt).is_empty());
-        // Hapus akun = hapus vault saja.
+        // Hapus akun = hapus vault + token legacy agar tidak bangkit.
         delete_vault(&data, "akun-2").unwrap();
         assert!(!vault_exists(&data, "akun-2"));
-        assert!(legacy.exists());
+        assert!(!legacy.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -470,6 +559,92 @@ mod tests {
         clear_active_tokens(&home).unwrap();
         assert!(!active_token_exists(&home));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clear_report_verified_and_new_account_no_inject() {
+        let base = temp_base("clear-new");
+        let home = base.join("home");
+        let data = base.join("data");
+        let token = home.join(".gemini").join("jetski-standalone-oauth-token");
+        let nested = home
+            .join(".gemini")
+            .join("antigravity")
+            .join("oauth-session.json");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&token, b"token-lama").unwrap();
+        std::fs::write(&nested, b"session-lama").unwrap();
+        let old_vault = vault_path(&data, "default").unwrap();
+        assert!(snapshot_token_file(&token, &old_vault, stub_encrypt).unwrap());
+        let report = clear_active_tokens_report(&home).unwrap();
+        assert!(report.removed.iter().any(|n| n.contains("jetski")));
+        assert!(report.remaining.is_empty());
+        assert!(!token.exists() && !nested.exists());
+        assert!(!active_token_exists(&home));
+        // Akun baru tanpa vault: tidak ada injeksi/snapshot lama.
+        assert!(!vault_exists(&data, "2"));
+        assert!(!snapshot_allowed(true, "", "lama@example.com"));
+        assert!(!snapshot_allowed(
+            false,
+            "baru@example.com",
+            "lama@example.com"
+        ));
+        assert!(snapshot_allowed(
+            false,
+            "baru@example.com",
+            "BARU@example.com"
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn legacy_migration_once_and_never_target() {
+        let base = temp_base("legacy-once");
+        let data = base.join("data");
+        for slug in ["2", "akun-lama"] {
+            let legacy = profile::profile_home(&data, slug)
+                .unwrap()
+                .join(".gemini")
+                .join("jetski-standalone-oauth-token");
+            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            std::fs::write(&legacy, b"token-legacy").unwrap();
+        }
+        let migrated = migrate_legacy_profiles_except(
+            &data,
+            &["2".to_string(), "akun-lama".to_string()],
+            "2",
+            stub_encrypt,
+        );
+        assert_eq!(migrated, vec!["akun-lama".to_string()]);
+        assert!(!vault_exists(&data, "2"));
+        assert!(
+            migrate_legacy_profiles_except(&data, &["2".to_string()], "", stub_encrypt).is_empty()
+        );
+        assert!(!vault_exists(&data, "2"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_tools_and_encrypted_vault_dummy() {
+        let accounts = vec![
+            AccountVault {
+                email: "satu@example.com".into(),
+                refresh_token: "1//dummy".into(),
+                core_token_b64: String::new(),
+            },
+            AccountVault {
+                email: "dua@example.com".into(),
+                refresh_token: String::new(),
+                core_token_b64: b64_encode(b"core-byte"),
+            },
+        ];
+        let json = export_tools_json(&accounts);
+        assert!(json.contains("satu@example.com"));
+        assert!(!json.contains("dua@example.com"));
+        let enc =
+            export_encrypted_vault_json(&[("dua".into(), "dua@example.com".into(), vec![1, 2, 3])]);
+        assert!(enc.contains("rustivity_encrypted_vault"));
+        assert!(enc.contains("dpapi_b64"));
     }
 
     #[test]
@@ -704,4 +879,43 @@ pub fn parse_import_json(raw: &str) -> Vec<AccountVault> {
         });
     }
     accounts
+}
+
+/// Export format Antigravity Tools: array {email, refresh_token}.
+/// Hanya akun yang refresh_token-nya terparse; sisanya dilaporkan
+/// pemanggil sebagai tidak bisa export plaintext.
+pub fn export_tools_json(accounts: &[AccountVault]) -> String {
+    let rows: Vec<String> = accounts
+        .iter()
+        .filter(|a| !a.refresh_token.is_empty())
+        .map(|a| {
+            format!(
+                "{{\"email\":\"{}\",\"refresh_token\":\"{}\"}}",
+                json_escape(&a.email),
+                json_escape(&a.refresh_token)
+            )
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
+}
+
+/// Export vault terenkripsi DPAPI apa adanya (base64 blob DPAPI),
+/// buat akun yang hanya punya byte token core tanpa refresh_token.
+/// Hanya bisa dibuka user Windows yang sama.
+pub fn export_encrypted_vault_json(entries: &[(String, String, Vec<u8>)]) -> String {
+    let rows: Vec<String> = entries
+        .iter()
+        .map(|(slug, email, blob)| {
+            format!(
+                "{{\"slug\":\"{}\",\"email\":\"{}\",\"dpapi_b64\":\"{}\"}}",
+                json_escape(slug),
+                json_escape(email),
+                b64_encode(blob)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"rustivity_encrypted_vault\":1,\"accounts\":[{}]}}",
+        rows.join(",")
+    )
 }
