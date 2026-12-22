@@ -93,6 +93,7 @@ enum UserEvent {
     ToggleLowRam,
     ToggleDiscordRpc,
     RpcProject(String),
+    RpcModel(String),
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -1097,6 +1098,8 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::ToggleDiscordRpc);
             } else if let Some(name) = body.strip_prefix("rpc:project:") {
                 let _ = ipc_proxy.send_event(UserEvent::RpcProject(percent_decode(name)));
+            } else if let Some(name) = body.strip_prefix("rpc:model:") {
+                let _ = ipc_proxy.send_event(UserEvent::RpcModel(percent_decode(name)));
             } else if body == "update:now" {
                 let _ = ipc_proxy.send_event(UserEvent::UpdateNow);
             } else if body == "update:dismiss" {
@@ -1779,6 +1782,13 @@ fn main() {
             }
             Event::UserEvent(UserEvent::ToggleDiscordRpc) => {
                 state.toggle_discord_rpc();
+            }
+            Event::UserEvent(UserEvent::RpcModel(model)) => {
+                if let Some(handle) = &state.discord {
+                    if let Ok(mut rpc) = handle.state.lock() {
+                        rpc.model = model.chars().take(80).collect();
+                    }
+                }
             }
             Event::UserEvent(UserEvent::RpcProject(project)) => {
                 if let Some(handle) = &state.discord {

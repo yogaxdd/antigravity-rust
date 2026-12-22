@@ -1176,8 +1176,26 @@ pub fn build_shim(config: &ShimConfig) -> String {
       }}
     }} catch (e) {{}}
   }}
-  setInterval(__agyDetectProject, 5000);
-  setTimeout(__agyDetectProject, 3000);
+  var __agyRpcModel = "";
+  function __agyDetectModel() {{
+    try {{
+      var nodes = document.querySelectorAll("button,[role='button'],span,div");
+      var found = "";
+      for (var i = 0; i < nodes.length; i++) {{
+        var t = __agyElText(nodes[i]);
+        if (t.length >= 3 && t.length <= 60 && nodes[i].childElementCount <= 3 &&
+            /^(Gemini|Claude|GPT|ChatGPT|DeepSeek|Qwen|Llama|Mistral)\b/.test(t)) {{
+          found = t; break;
+        }}
+      }}
+      if (found && found !== __agyRpcModel) {{
+        __agyRpcModel = found;
+        ipc("rpc:model:" + encodeURIComponent(found));
+      }}
+    }} catch (e) {{}}
+  }}
+  setInterval(function () {{ __agyDetectProject(); __agyDetectModel(); }}, 5000);
+  setTimeout(function () {{ __agyDetectProject(); __agyDetectModel(); }}, 3000);
   function __agyElRect(el) {{
     try {{ return el.getBoundingClientRect(); }} catch (e) {{ return null; }}
   }}

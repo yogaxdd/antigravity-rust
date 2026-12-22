@@ -16,6 +16,7 @@ pub const DEFAULT_CLIENT_ID: &str = "1584924108565782740";
 pub struct RpcState {
     pub profile: String,
     pub project: String,
+    pub model: String,
 }
 
 pub struct DiscordHandle {
@@ -40,20 +41,25 @@ pub fn activity_payload(
     pid: u32,
     profile: &str,
     project: &str,
+    model: &str,
     version: &str,
     start_secs: u64,
     nonce: &str,
 ) -> String {
+    let state = if model.trim().is_empty() {
+        format!("{profile} · v{version}")
+    } else {
+        model.trim().to_string()
+    };
     let details = if project.trim().is_empty() {
         "Workspace"
     } else {
         project.trim()
     };
     format!(
-        "{{\"cmd\":\"SET_ACTIVITY\",\"args\":{{\"pid\":{pid},\"activity\":{{\"details\":\"{}\",\"state\":\"{} · v{}\",\"timestamps\":{{\"start\":{start_secs}}},\"assets\":{{\"large_image\":\"rustivity\",\"large_text\":\"Rustivity\"}},\"buttons\":[{{\"label\":\"Get Rustivity\",\"url\":\"https://github.com/yogaxdd/antigravity-rust\"}}]}}}},\"nonce\":\"{}\"}}",
+        "{{\"cmd\":\"SET_ACTIVITY\",\"args\":{{\"pid\":{pid},\"activity\":{{\"details\":\"{}\",\"state\":\"{}\",\"timestamps\":{{\"start\":{start_secs}}},\"assets\":{{\"large_image\":\"rustivity\",\"large_text\":\"Rustivity\"}},\"buttons\":[{{\"label\":\"Get Rustivity\",\"url\":\"https://github.com/yogaxdd/antigravity-rust\"}}]}}}},\"nonce\":\"{}\"}}",
         json_escape(details),
-        json_escape(profile),
-        json_escape(version),
+        json_escape(&state),
         json_escape(nonce)
     )
 }
@@ -146,13 +152,14 @@ pub fn start(client_id: String, profile: String, version: String) -> DiscordHand
                     profile: String::new(),
                     project: String::new(),
                 });
-                let key = format!("{}|{}", current.profile, current.project);
+                let key = format!("{}|{}|{}", current.profile, current.project, current.model);
                 if key != last_profile {
                     nonce += 1;
                     let payload = activity_payload(
                         std::process::id(),
                         &current.profile,
                         &current.project,
+                        &current.model,
                         &version,
                         start_secs,
                         &nonce.to_string(),
