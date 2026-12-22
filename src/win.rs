@@ -1,0 +1,193 @@
+//! Utilitas khusus Windows: job object (core mati bareng host),
+//! FileVersionInfo, buka browser default, dan message box error.
+//! Di non-Windows semua fungsi jadi stub supaya `cargo check` di Linux jalan.
+
+use std::path::Path;
+use std::process::Child;
+
+/// Pegangan job object Windows. Selama handle ini hidup, proses core yang
+/// dimasukkan ke job akan dimatikan kernel saat handle ditutup — termasuk
+/// kalau host crash/kill, jadi tidak ada orphan language_server.
+#[cfg(windows)]
+pub struct JobGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+// Handle job dimiliki eksklusif oleh guard ini dan hanya ditutup sekali
+// di Drop; aksesnya selalu lewat Mutex<RunningCore>, jadi aman dikirim
+// antar-thread (monitor core).
+#[cfg(windows)]
+unsafe impl Send for JobGuard {}
+#[cfg(windows)]
+unsafe impl Sync for JobGuard {}
+
+#[cfg(not(windows))]
+pub struct JobGuard;
+
+#[cfg(windows)]
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+/// Masukkan child ke job object KILL_ON_JOB_CLOSE. Gagal = None
+/// (host tetap jalan, fallback-nya kill manual saat jendela ditutup).
+#[cfg(windows)]
+pub fn assign_to_job(child: &Child) -> Option<JobGuard> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return None;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 {
+            windows_sys::Win32::Foundation::CloseHandle(job);
+            return None;
+        }
+        let child_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        if AssignProcessToJobObject(job, child_handle) == 0 {
+            windows_sys::Win32::Foundation::CloseHandle(job);
+            return None;
+        }
+        Some(JobGuard { handle: job })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn assign_to_job(_child: &Child) -> Option<JobGuard> {
+    None
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Baca FileVersion dari metadata exe (mis. Antigravity.exe) -> "2.42.1.0".
+/// None bila exe tidak punya version resource / gagal dibaca.
+#[cfg(windows)]
+pub fn file_version(path: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+
+    let path_w = wide(&path.to_string_lossy());
+    unsafe {
+        let mut handle: u32 = 0;
+        let size = GetFileVersionInfoSizeW(path_w.as_ptr(), &mut handle);
+        if size == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; size as usize];
+        if GetFileVersionInfoW(
+            path_w.as_ptr(),
+            0,
+            size,
+            buffer.as_mut_ptr() as *mut core::ffi::c_void,
+        ) == 0
+        {
+            return None;
+        }
+        let sub_block = wide("\\");
+        let mut value_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut value_len: u32 = 0;
+        if VerQueryValueW(
+            buffer.as_ptr() as *const core::ffi::c_void,
+            sub_block.as_ptr(),
+            &mut value_ptr,
+            &mut value_len,
+        ) == 0
+            || value_ptr.is_null()
+            || (value_len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let info = &*(value_ptr as *const VS_FIXEDFILEINFO);
+        if info.dwSignature != 0xFEEF_04BD {
+            return None;
+        }
+        let ms = info.dwFileVersionMS;
+        let ls = info.dwFileVersionLS;
+        Some(format!(
+            "{}.{}.{}.{}",
+            ms >> 16,
+            ms & 0xFFFF,
+            ls >> 16,
+            ls & 0xFFFF
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn file_version(_path: &Path) -> Option<String> {
+    None
+}
+
+/// Buka URL di browser default. Pemanggil wajib memvalidasi skema dulu.
+#[cfg(windows)]
+pub fn open_external(url: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb = wide("open");
+    let target = wide(url);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW mengembalikan HINSTANCE > 32 bila sukses.
+    (result as isize) > 32
+}
+
+#[cfg(not(windows))]
+pub fn open_external(url: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(target_os = "macos"))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(url).spawn().is_ok()
+}
+
+/// Dialog error native — penting karena binary GUI tidak punya konsol.
+#[cfg(windows)]
+pub fn message_box(title: &str, message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let title_w = wide(title);
+    let message_w = wide(message);
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn message_box(title: &str, message: &str) {
+    eprintln!("[{title}] {message}");
+}

@@ -1,0 +1,50 @@
+name: Build Windows Portable (AgyHost)
+
+# Output: AgyHost-windows-portable.zip berisi AgyHost.exe + README.
+# Portable, bukan installer. Core Antigravity TIDAK ikut dibundel —
+# AgyHost memakai language_server.exe dari instalasi resmi user.
+# Syarat jalan: Windows 11 (WebView2 bawaan) + Antigravity resmi terinstall.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test (unit)
+        run: cargo test --release
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Cek exe hasil build
+        shell: pwsh
+        run: |
+          Get-ChildItem target/release/AgyHost.exe | Format-List Name, Length
+
+      - name: Bungkus ZIP portable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path portable | Out-Null
+          Copy-Item target/release/AgyHost.exe portable/AgyHost.exe
+          Copy-Item README.md portable/README.txt
+          Compress-Archive -Path portable/* -DestinationPath AgyHost-windows-portable.zip -Force
+          Get-ChildItem AgyHost-windows-portable.zip | Format-List Name, Length
+
+      - name: Upload ZIP portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgyHost-windows-portable
+          path: AgyHost-windows-portable.zip

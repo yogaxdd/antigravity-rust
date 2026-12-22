@@ -1,0 +1,177 @@
+# antigravity-rust (AgyHost)
+
+Host Rust ringan pengganti Electron untuk Antigravity di Windows.
+Repo tujuan: `yogaxdd/antigravity-rust`.
+
+Antigravity resmi itu dua lapis: host Electron + core `language_server.exe`
+(binary Go tertutup milik Google). Project ini membuang lapis Electron-nya
+saja dan menggantinya dengan host Rust kecil (wry/tao + WebView2 bawaan
+Windows). Core agent, model, login Google, dan kuota tetap punya Google
+sepenuhnya.
+
+**Repo ini tidak membundel binary atau UI Google apa pun.** AgyHost
+menjalankan `language_server.exe` dari instalasi Antigravity resmi di PC
+kamu sendiri. Tanpa Antigravity resmi terinstall, AgyHost tidak bisa jalan.
+
+Status: **prototipe v0.1, belum terverifikasi di Windows asli.** Lihat
+daftar "Belum terverifikasi" di bawah sebelum berharap banyak.
+
+## Kenapa
+
+Antigravity resmi bisa makan 1–2 GB RAM hanya saat dibuka di laptop
+RAM 12 GB. Sebagian dari itu Electron. Host Rust ini targetnya memotong
+bagian host-nya; core Go Google tetap makan RAM-nya sendiri, jadi totalnya
+**tidak dijanjikan** sebelum diukur (cara ukur di bawah).
+
+## Cara build (GitHub Actions)
+
+1. Push repo ini ke GitHub (`yogaxdd/antigravity-rust`).
+2. Workflow `.github/workflows/build-windows.yml` jalan otomatis di
+   `windows-latest`: `cargo test --release`, `cargo build --release`,
+   lalu membungkus `AgyHost.exe` + README jadi
+   `AgyHost-windows-portable.zip`.
+3. Download artifact `AgyHost-windows-portable` dari tab Actions.
+
+Build lokal di Windows juga bisa kalau ada Rust stable:
+`cargo build --release`, hasilnya `target\release\AgyHost.exe`.
+
+## Cara jalan di LOQ
+
+Syarat: Windows 11 (WebView2 sudah bawaan) + Antigravity resmi terinstall
+dan pernah dibuka normal minimal sekali.
+
+1. Ekstrak ZIP portable, jalankan `AgyHost.exe`.
+2. AgyHost mencari core di:
+   - `%LOCALAPPDATA%\Programs\Antigravity\resources\bin\language_server.exe`
+     (layout baru), atau
+   - `...\resources\app\extensions\antigravity\bin\language_server_windows_x64.exe`
+     (layout lama).
+3. Core di-spawn dengan flag yang sama seperti host Electron resmi
+   (`--standalone`, `--https_server_port 0`, `--csrf_token <uuid>`,
+   `--app_data_dir antigravity`, `--enable_sidecars`, dll), port loopback
+   dibaca dari output core / log
+   `%APPDATA%\Antigravity\logs\language_server.log`, lalu UI core dibuka
+   di jendela WebView2.
+4. Tutup jendela = core dimatikan (kill manual + Windows job object
+   `KILL_ON_JOB_CLOSE`, jadi host crash pun core tidak jadi orphan).
+
+Opsi command line:
+
+```
+AgyHost.exe --core "C:\path\ke\language_server.exe"   # override lokasi core
+            --ide-version 2.42.1                      # override versi Antigravity
+            --app-data-dir antigravity                # folder data core (default)
+            --port-timeout 60                         # detik tunggu port core
+            --devtools                                # devtools WebView2
+```
+
+Environment variable `AGY_CORE_PATH` juga diterima sebagai pengganti
+`--core`.
+
+Log host ada di `%LOCALAPPDATA%\AgyHost\logs\agy-host.log` (termasuk
+output core dan error UI). Profil WebView2 di
+`%LOCALAPPDATA%\AgyHost\webview2`. Karena binary GUI tidak punya konsol,
+error fatal ditampilkan sebagai dialog + ditulis ke log.
+
+Jangan jalankan AgyHost dan Antigravity resmi bersamaan dengan
+`--app-data-dir` yang sama sebelum jelas aman: dua core bisa berebut
+data/token yang sama.
+
+## Peringatan bug SSD — cek versi core dulu
+
+Core Antigravity versi lama punya bug fatal: output command background
+(task log) di-rewrite penuh kira-kira tiap detik, bukan append. Log
+25 MB pernah tercatat menulis 287 GB ke SSD dalam ±3,5 jam
+(issue `google-antigravity/antigravity-cli#1641`).
+
+Fix diklaim masuk di **App 2.40.1+ / CLI 1.5.31+** (14–15 Des 2026).
+AgyHost membaca versi dari FileVersionInfo `Antigravity.exe` dan
+menampilkan peringatan keras bila terdeteksi di bawah 2.40.1. Deteksi
+ini tidak 100% andal (metadata exe bisa tidak sama dengan versi core);
+bila ragu, cek versi di Antigravity resmi dan pakai `--ide-version`.
+**Update Antigravity resmi dulu** sebelum memakai host ini untuk command
+background panjang (dev server, watcher, test runner).
+
+## Risiko sertifikat loopback
+
+Core menyajikan UI lewat `https://127.0.0.1:<port>` dengan sertifikat
+self-signed, yang ditolak WebView2 secara default. wry tidak mengekspos
+event `ServerCertificateErrorDetected` WebView2 untuk mengizinkan hanya
+origin `127.0.0.1`, jadi v0.1 memakai argumen browser
+`--ignore-certificate-errors` untuk seluruh WebView host ini.
+
+Mitigasi yang sudah dipasang:
+
+- Navigasi top-level dikunci ke `https://127.0.0.1:<port core>` saja.
+- Link eksternal (termasuk OAuth Google) dibuka di browser default,
+  yang memverifikasi sertifikat secara normal.
+- `window.open` ke origin lain juga dilempar ke browser default.
+
+Sisa risiko yang harus disadari: subresource `https://` dari origin lain
+yang dimuat di dalam UI core (kalau ada) juga tidak diverifikasi
+sertifikatnya di dalam WebView ini. Perbaikan yang benar (allowlist
+sertifikat khusus loopback lewat API WebView2 langsung) masuk daftar
+kerja berikutnya.
+
+## Cara ukur RAM (host vs core vs WebView2)
+
+Jangan percaya klaim ringan sebelum angka ini ada. Di LOQ:
+
+1. Tutup Antigravity resmi dan AgyHost. Catat RAM bebas.
+2. Buka AgyHost, tunggu UI siap, diamkan 1 menit tanpa prompt.
+3. Buka Task Manager → tab **Details**, urutkan by Memory, catat:
+   - `AgyHost.exe` (host Rust),
+   - `language_server.exe` (core Google),
+   - semua `msedgewebview2.exe` milik AgyHost (UI).
+   Jumlahkan ketiganya = total AgyHost.
+4. Tutup AgyHost, pastikan `language_server.exe` ikut hilang dari
+   Task Manager (tes orphan).
+5. Ulangi dengan Antigravity resmi: catat `Antigravity.exe` (semua
+   prosesnya) + `language_server.exe`. Bandingkan totalnya pada kondisi
+   yang sama (workspace sama, tanpa prompt berjalan).
+
+Ukur juga setelah satu sesi agent nyata, bukan cuma idle — core bisa
+tumbuh saat indexing/tool berjalan.
+
+## Belum terverifikasi (v0.1)
+
+Semua ini baru terbukti setelah dites di LOQ dengan core asli:
+
+- **Bridge storage UI**: shim menyediakan `window.__APP_CONFIG__`,
+  `__AG_ENDPOINTS__`, `__AG_CSRF__`, tema, `nativeStorage` berbasis
+  localStorage, dan `electronUpdater` no-op jujur. Bentuk bridge yang
+  benar-benar diharapkan UI desktop Google belum diketahui; error
+  seperti "No native storage bridge found" mungkin masih muncul dan
+  akan tercatat di log host (console UI diteruskan ke log).
+- **OAuth callback**: link login dibuka di browser default; apakah
+  callback-nya kembali ke core dengan benar belum dites.
+- **Voice/mic**: izin mic diteruskan ke WebView2/Windows apa adanya;
+  fitur voice UI belum dites.
+- **Updater**: host tidak punya updater sama sekali (sengaja no-op +
+  log). Update Antigravity tetap lewat installer resmi; setelah update,
+  AgyHost otomatis memakai core baru.
+- **Sidecars**: flag `--enable_sidecars` diteruskan seperti host resmi,
+  tapi perilaku sidecar (browser agent, dll) di bawah host ini belum
+  dites.
+- **Format output/log core**: parsing port mengandalkan pola
+  `127.0.0.1:<port>` di stdout/stderr core dan tambahan isi
+  `language_server.log`. Bila versi core mengubah formatnya, host akan
+  timeout dengan pesan error dan log untuk diagnosis.
+- **Deteksi versi**: dari FileVersionInfo `Antigravity.exe`; bisa meleset
+  dari versi core sebenarnya. Override `--ide-version` tersedia.
+- **RAM total**: belum diukur. Host-nya kecil secara desain, core Go
+  Google tetap apa adanya.
+
+## Struktur
+
+```
+src/main.rs   jendela tao + WebView2, navigasi terkunci loopback, IPC shim
+src/core.rs   locate/spawn core, parse port, cek versi, csrf token
+src/shim.rs   shim JS bridge (config, storage, updater no-op, mic)
+src/win.rs    job object, FileVersionInfo, ShellExecute, message box
+src/log.rs    log file host
+```
+
+Dependensi sengaja minimal: `wry`, `tao`, `getrandom`, dan `windows-sys`
+(khusus Windows). Versi wry/tao di-pin persis karena API-nya sering
+berubah antar-minor.

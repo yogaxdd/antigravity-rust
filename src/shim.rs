@@ -1,0 +1,239 @@
+//! Shim JS yang di-inject sebelum UI core jalan.
+//!
+//! Bentuk config mengikuti yang dipakai port Android
+//! (`window.__APP_CONFIG__`, `__AG_ENDPOINTS__`, `__AG_CSRF__`, tema, mic),
+//! disesuaikan untuk desktop Windows.
+//!
+//! Prinsip kejujuran shim: yang belum bisa diimplementasikan host Rust
+//! harus no-op + log ke host, BUKAN pura-pura berhasil. Contohnya updater:
+//! host ini tidak punya updater, jadi `electronUpdater` selalu menjawab
+//! "tidak ada update dari host" dan menyuruh update lewat installer resmi.
+
+pub struct ShimConfig {
+    pub csrf_token: String,
+    pub ide_version: String,
+    pub engine_port: u16,
+    pub home_dir: String,
+    pub tmp_dir: String,
+    pub app_data_dir: String,
+}
+
+fn json_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn json_string(raw: &str) -> String {
+    format!("\"{}\"", json_escape(raw))
+}
+
+pub fn build_shim(config: &ShimConfig) -> String {
+    let base_url = format!("https://127.0.0.1:{}", config.engine_port);
+    let app_config = format!(
+        concat!(
+            "{{",
+            "\"productName\":\"antigravity-app\",",
+            "\"csrfToken\":{csrf},",
+            "\"appVersion\":{version},",
+            "\"releaseChannel\":\"stable\",",
+            "\"devMode\":false,",
+            "\"enginePort\":{port},",
+            "\"engineBaseUrl\":{base},",
+            "\"filesDir\":{home},",
+            "\"home\":{home},",
+            "\"tmpDir\":{tmp},",
+            "\"appDataDir\":{appdata},",
+            "\"shizukuAvailable\":false,",
+            "\"theme\":\"system\",",
+            "\"locale\":\"en\",",
+            "\"host\":\"agy-host-rust\",",
+            "\"hostVersion\":\"0.1.0\"",
+            "}}"
+        ),
+        csrf = json_string(&config.csrf_token),
+        version = json_string(&config.ide_version),
+        port = config.engine_port,
+        base = json_string(&base_url),
+        home = json_string(&config.home_dir),
+        tmp = json_string(&config.tmp_dir),
+        appdata = json_string(&config.app_data_dir),
+    );
+    let endpoints = format!(
+        "{{\"core\":{base},\"core_http\":{base},\"enginePort\":{port}}}",
+        base = json_string(&base_url),
+        port = config.engine_port,
+    );
+
+    format!(
+        r#"(function () {{
+  "use strict";
+  function ipc(message) {{
+    try {{
+      if (window.ipc && typeof window.ipc.postMessage === "function") {{
+        window.ipc.postMessage(message);
+      }}
+    }} catch (e) {{ /* host tidak mendengar; abaikan */ }}
+  }}
+  function hostLog(message) {{ ipc("log:" + String(message)); }}
+
+  window.__APP_CONFIG__ = {app_config};
+  window.__AG_ENDPOINTS__ = {endpoints};
+  window.__AG_CSRF__ = {csrf};
+  window.__AG_LANG__ = "en";
+  window.__AG_RESOLVED_LANG__ = "en";
+  window.__AG_HOST_THEME__ = "system";
+  try {{
+    window.__AG_RESOLVED_THEME__ =
+      window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark" : "light";
+  }} catch (e) {{ window.__AG_RESOLVED_THEME__ = "dark"; }}
+
+  // Bridge host eksplisit. Semua fungsi di sini benar-benar bekerja,
+  // kecuali yang ditandai no-op di komentarnya.
+  window.__AGY_HOST__ = Object.freeze({{
+    version: "0.1.0",
+    platform: "win32",
+    openUrl: function (url) {{ ipc("openUrl:" + String(url || "")); }},
+    log: hostLog,
+    // Storage sinkron berbasis localStorage profil WebView2 host ini.
+    // Persist antar-run selama folder data AgyHost tidak dihapus,
+    // tapi TIDAK berbagi storage dengan Antigravity resmi (Electron).
+    storage: Object.freeze({{
+      getItem: function (key) {{
+        try {{ return window.localStorage.getItem("agyhost:" + key); }}
+        catch (e) {{ return null; }}
+      }},
+      setItem: function (key, value) {{
+        try {{ window.localStorage.setItem("agyhost:" + key, String(value)); }}
+        catch (e) {{ hostLog("storage setItem gagal: " + e); }}
+      }},
+      removeItem: function (key) {{
+        try {{ window.localStorage.removeItem("agyhost:" + key); }}
+        catch (e) {{ /* abaikan */ }}
+      }}
+    }})
+  }});
+
+  // Sebagian UI mencari "native storage bridge" saat init. Sediakan
+  // bentuk sinkron di atas localStorage bila belum ada; jangan timpa
+  // bridge asli bila core/UI sudah menyediakannya sendiri.
+  if (!window.nativeStorage) {{
+    window.nativeStorage = window.__AGY_HOST__.storage;
+  }}
+
+  // Host Rust ini TIDAK punya updater. Jawaban jujur: tidak ada update
+  // dari host; update Antigravity tetap lewat installer resmi.
+  if (!window.electronUpdater) {{
+    var noUpdater = function (name) {{
+      return function () {{
+        hostLog("electronUpdater." + name + " dipanggil; host Rust tidak punya updater (no-op)");
+        return Promise.resolve({{ available: false, reason: "agy-host-rust-no-updater" }});
+      }};
+    }};
+    window.electronUpdater = Object.freeze({{
+      checkForUpdates: noUpdater("checkForUpdates"),
+      downloadUpdate: noUpdater("downloadUpdate"),
+      quitAndInstall: noUpdater("quitAndInstall"),
+      onUpdateAvailable: function () {{
+        hostLog("electronUpdater.onUpdateAvailable didaftarkan; tidak akan pernah dipanggil host");
+        return function () {{}};
+      }},
+      onUpdateDownloaded: function () {{
+        hostLog("electronUpdater.onUpdateDownloaded didaftarkan; tidak akan pernah dipanggil host");
+        return function () {{}};
+      }}
+    }});
+  }}
+
+  // Mic: teruskan ke izin WebView2/Windows apa adanya, jangan klaim
+  // "granted" sebelum user benar-benar mengizinkan.
+  if (!window.desktopMic) {{
+    window.desktopMic = Object.freeze({{
+      getAccessStatus: function () {{
+        if (navigator.permissions && navigator.permissions.query) {{
+          return navigator.permissions.query({{ name: "microphone" }})
+            .then(function (result) {{ return result.state; }})
+            .catch(function () {{ return "prompt"; }});
+        }}
+        return Promise.resolve("prompt");
+      }},
+      requestAccess: function () {{
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {{
+          hostLog("desktopMic.requestAccess: getUserMedia tidak tersedia di WebView2 ini");
+          return Promise.resolve("denied");
+        }}
+        return navigator.mediaDevices.getUserMedia({{ audio: true }})
+          .then(function (stream) {{
+            stream.getTracks().forEach(function (track) {{ track.stop(); }});
+            return "granted";
+          }})
+          .catch(function (err) {{
+            hostLog("desktopMic.requestAccess ditolak: " + err);
+            return "denied";
+          }});
+      }},
+      openSystemPreferences: function () {{
+        ipc("openSettings:mic");
+        return Promise.resolve();
+      }}
+    }});
+  }}
+
+  // Teruskan error/warn UI ke log host supaya kegagalan bridge terlihat
+  // di file log, bukan cuma di devtools yang mungkin tidak dibuka.
+  ["error", "warn"].forEach(function (level) {{
+    var original = console[level] ? console[level].bind(console) : null;
+    console[level] = function () {{
+      try {{
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) {{
+          var arg = arguments[i];
+          parts.push(arg && arg.stack ? String(arg.stack) : String(arg));
+        }}
+        hostLog("[ui console." + level + "] " + parts.join(" ").slice(0, 2000));
+      }} catch (e) {{ /* abaikan */ }}
+      if (original) {{ original.apply(null, arguments); }}
+    }};
+  }});
+
+  hostLog("shim AgyHost terpasang (port " + {port} + ")");
+}})();
+"#,
+        app_config = app_config,
+        endpoints = endpoints,
+        csrf = json_string(&config.csrf_token),
+        port = config.engine_port,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shim_contains_config_and_escapes_paths() {
+        let shim = build_shim(&ShimConfig {
+            csrf_token: "token-123".into(),
+            ide_version: "2.42.1".into(),
+            engine_port: 45157,
+            home_dir: r"C:\Users\Yoga".into(),
+            tmp_dir: r"C:\Users\Yoga\AppData\Local\Temp".into(),
+            app_data_dir: r"C:\Users\Yoga\.gemini\antigravity".into(),
+        });
+        assert!(shim.contains("window.__APP_CONFIG__"));
+        assert!(shim.contains("\"enginePort\":45157"));
+        assert!(shim.contains(r"C:\\Users\\Yoga"));
+        assert!(shim.contains("agy-host-rust-no-updater"));
+    }
+}
