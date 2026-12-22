@@ -86,14 +86,26 @@ fn scan_token_dir(dir: &Path, depth: usize, out: &mut Vec<TokenCandidate>) {
             let dir_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if matches!(
                 dir_name.as_str(),
-                "brain" | "projects" | "conversations" | "node_modules" | "cache" | "logs"
+                "brain"
+                    | "projects"
+                    | "project"
+                    | "conversations"
+                    | "conversation"
+                    | "workspace"
+                    | "workspaces"
+                    | "settings"
+                    | "chats"
+                    | "chat"
+                    | "node_modules"
+                    | "cache"
+                    | "logs"
             ) {
                 continue;
             }
             scan_token_dir(&path, depth - 1, out);
         } else if meta.is_file() && meta.len() > 0 && meta.len() <= 5_000_000 {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if tokenish_name(&name) {
+            if tokenish_name(&name) && !is_protected_session_path(&path) {
                 out.push(TokenCandidate {
                     path,
                     size: meta.len(),
@@ -446,7 +458,9 @@ pub fn deep_clear_session(real_home: &Path, data_dir: &Path) -> Result<DeepClear
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let _ = std::fs::copy(&cand.path, backup_dir.join(format!("token-{name}")));
+        if std::fs::copy(&cand.path, backup_dir.join(format!("token-{name}"))).is_ok() {
+            report.backed_up.push(name);
+        }
     }
     let clear = clear_active_tokens_report(real_home)?;
     report.removed.extend(clear.removed);
@@ -489,6 +503,83 @@ pub fn deep_clear_session(real_home: &Path, data_dir: &Path) -> Result<DeepClear
     }
     report.credential_targets = clear_credential_manager();
     Ok(report)
+}
+
+/// Laporan pemulihan Projects/conversation (v0.4.6): hanya menyalin
+/// file yang BELUM ada di folder bersama, sumber tidak dihapus,
+/// token/auth tidak disalin. Lokasi dicek dicatat pemanggil.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoverReport {
+    pub checked: Vec<String>,
+    pub copied_files: usize,
+    pub skipped_existing: usize,
+}
+
+fn copy_missing_tree(src: &Path, dst: &Path, report: &mut RecoverReport, depth: usize) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let target = dst.join(&name);
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            copy_missing_tree(&path, &target, report, depth - 1);
+        } else if meta.is_file() {
+            let fname = name.to_string_lossy().into_owned();
+            if sessionish_name(&fname) && !is_protected_session_path(&path) {
+                continue;
+            }
+            if target.exists() {
+                report.skipped_existing += 1;
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::copy(&path, &target).is_ok() {
+                report.copied_files += 1;
+            }
+        }
+    }
+}
+
+/// Merge data profil legacy (home terisolasi lama) ke folder bersama
+/// resmi ~/.gemini/antigravity: salin hanya file yang belum ada,
+/// sumber utuh. Ini jalur pemulihan bila Projects/conversation
+/// terlihat hilang karena data kepisah per profil lama.
+pub fn recover_legacy_data(real_home: &Path, data_dir: &Path, slugs: &[String]) -> RecoverReport {
+    let mut report = RecoverReport::default();
+    let shared = real_home.join(".gemini").join("antigravity");
+    report.checked.push(shared.display().to_string());
+    for slug in slugs {
+        if slug == profile::DEFAULT_SLUG {
+            continue;
+        }
+        let Some(home) = profile::profile_home(data_dir, slug) else {
+            continue;
+        };
+        for sub in ["antigravity", "antigravity-ide"] {
+            let src = home.join(".gemini").join(sub);
+            if src.is_dir() {
+                report.checked.push(src.display().to_string());
+                copy_missing_tree(&src, &shared, &mut report, 8);
+            }
+        }
+        // app_data_dir per profil lama di home bersama: antigravity-<slug>
+        let src = real_home
+            .join(".gemini")
+            .join(format!("antigravity-{slug}"));
+        if src.is_dir() {
+            report.checked.push(src.display().to_string());
+            copy_missing_tree(&src, &shared, &mut report, 8);
+        }
+    }
+    report
 }
 
 pub fn clear_active_tokens(real_home: &Path) -> Result<(), String> {
@@ -938,6 +1029,37 @@ mod tests {
         ] {
             assert_eq!(std::fs::read(home.join(rel)).unwrap(), b"keep", "{rel}");
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recover_legacy_copies_missing_never_deletes_source() {
+        let base = temp_base("recover");
+        let home = base.join("home");
+        let data = base.join("data");
+        let legacy = profile::profile_home(&data, "akun-2")
+            .unwrap()
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain")
+            .join("chat-1.md");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, b"chat lama").unwrap();
+        let shared_chat = home
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain")
+            .join("chat-2.md");
+        std::fs::create_dir_all(shared_chat.parent().unwrap()).unwrap();
+        std::fs::write(&shared_chat, b"chat bersama").unwrap();
+        let report = recover_legacy_data(&home, &data, &["akun-2".to_string()]);
+        assert_eq!(report.copied_files, 1);
+        assert!(legacy.exists());
+        assert_eq!(
+            std::fs::read(home.join(".gemini/antigravity/brain/chat-1.md")).unwrap(),
+            b"chat lama"
+        );
+        assert_eq!(std::fs::read(&shared_chat).unwrap(), b"chat bersama");
         let _ = std::fs::remove_dir_all(&base);
     }
 

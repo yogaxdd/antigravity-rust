@@ -107,6 +107,7 @@ enum UserEvent {
     AuthCallback(String),
     /// Tombol Bersihkan sesi & login ulang di account manager.
     DeepClearSession,
+    RecoverProjects,
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -1420,6 +1421,8 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::AuthLoginScreen);
             } else if body == "auth:clear" {
                 let _ = ipc_proxy.send_event(UserEvent::AuthClear);
+            } else if body == "projects:recover" {
+                let _ = ipc_proxy.send_event(UserEvent::RecoverProjects);
             } else if body == "session:deep-clear" {
                 let _ = ipc_proxy.send_event(UserEvent::DeepClearSession);
             } else if let Some(url) = body.strip_prefix("auth:callback:") {
@@ -2444,6 +2447,30 @@ fn main() {
                 }
                 state.ui_login_screen = false;
             }
+            Event::UserEvent(UserEvent::RecoverProjects) => {
+                // Pemulihan Projects/conversation: merge storage
+                // legacy/.bak + salin data profil lama yang belum
+                // ada ke folder bersama. TIDAK menghapus apa pun,
+                // sumber utuh, isi chat tidak di-log.
+                state.stop_core(&allowed);
+                let slugs: Vec<String> = state.store.profiles.iter().map(|p| p.slug.clone()).collect();
+                let mut lines = Vec::new();
+                match storage::recover_shared_storage(&state.data_dir) {
+                    Ok((merged, checked)) => {
+                        host_log!("pulihkan Projects: storage merge {merged} kunci; lokasi dicek: {}", checked.join(" | "));
+                        lines.push(format!("Storage UI: {merged} kunci project/workspace dipulihkan dari storage lama/.bak."));
+                    }
+                    Err(e) => lines.push(format!("Storage UI gagal dipulihkan: {e}")),
+                }
+                if let Some(home) = real_home() {
+                    let report = vault::recover_legacy_data(&home, &state.data_dir, &slugs);
+                    host_log!("pulihkan Projects: {} file data lama disalin ke folder bersama, {} sudah ada; lokasi dicek: {}", report.copied_files, report.skipped_existing, report.checked.join(" | "));
+                    lines.push(format!("Data core lama: {} file disalin ke folder bersama ({} sudah ada, tidak ditimpa).", report.copied_files, report.skipped_existing));
+                    lines.push("Data kemungkinan masih ada di folder resmi ~/.gemini/antigravity atau profil lama; sumber tidak dihapus.".into());
+                }
+                win::message_box_info("Rustivity — Pulihkan Projects", &lines.join("\n\n"));
+                start_current!();
+            }
             Event::UserEvent(UserEvent::DeepClearSession) => {
                 if win::confirm_box(
                     "Rustivity — bersihkan sesi & login ulang",
@@ -2813,6 +2840,9 @@ fn main() {
                             "Title bar Windows bawaan diaktifkan.\n\nRestart AgyHost untuk menerapkannya."
                         },
                     );
+                }
+                tray::TrayAction::RecoverProjects => {
+                    let _ = proxy.send_event(UserEvent::RecoverProjects);
                 }
                 tray::TrayAction::InputCallback => {
                     // Jalur cadangan dari tray: dialog input Windows,

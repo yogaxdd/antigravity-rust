@@ -36,6 +36,7 @@ pub enum TrayAction {
     /// Dialog input URL callback localhost (jalur cadangan saat
     /// layar login core tidak terjangkau account manager).
     InputCallback,
+    RecoverProjects,
     Quit,
 }
 
@@ -232,6 +233,7 @@ mod imp {
     const ID_TOGGLE_LOW_RAM: usize = 1012;
     const ID_TOGGLE_DISCORD: usize = 1013;
     const ID_INPUT_CALLBACK: usize = 1014;
+    const ID_RECOVER_PROJECTS: usize = 1015;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -311,6 +313,7 @@ mod imp {
             "Masukkan URL callback\u{2026}",
             false,
         );
+        append(menu, ID_RECOVER_PROJECTS, "Pulihkan Projects", false);
         append(menu, ID_PROFILE_DATA, "Buka folder data profil", false);
         append(menu, ID_CHECK_UPDATE, "Cek update", false);
         append(menu, ID_INSTALL_CLI, "Pasang perintah antigravity", false);
@@ -387,6 +390,7 @@ mod imp {
                     ID_TOGGLE_LOW_RAM => Some(TrayAction::ToggleLowRam),
                     ID_TOGGLE_DISCORD => Some(TrayAction::ToggleDiscordRpc),
                     ID_INPUT_CALLBACK => Some(TrayAction::InputCallback),
+                    ID_RECOVER_PROJECTS => Some(TrayAction::RecoverProjects),
                     ID_QUIT => Some(TrayAction::Quit),
                     _ => account_slug_for_id(&accounts(), id).map(TrayAction::SwitchTo),
                 };

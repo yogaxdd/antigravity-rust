@@ -309,7 +309,7 @@ yang diganti hanya token-nya, lalu core di-restart.</div>
 {notice_html}
 <div class="section"><div class="section-title">Akun tersimpan</div>
 <div class="profiles">{rows}</div>
-<div class="btn-row"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button></div></div>
+<div class="btn-row"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button><button class="secondary" onclick="window.__agyHostPage.ipc('projects:recover')">Pulihkan Projects</button></div></div>
 <div class="section"><div class="section-title">Tambah akun</div>
 <div class="add-row">
 <input id="agy-new-profile" type="text" maxlength="60" placeholder="Nama akun baru, mis. Akun kedua"
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn splash_is_fire_red_and_indonesian() {
         let html = splash_html();
-        assert!(html.contains("merah") || html.contains("#a4161a"));
+        assert!(html.contains("#d62828") || html.contains("#f77f00"));
         assert!(html.contains("data:image/png;base64,"));
         assert!(html.contains("Menyalakan core"));
         assert!(html.contains("Rustivity"));

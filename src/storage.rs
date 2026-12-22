@@ -424,6 +424,78 @@ pub fn purge_auth_keys(path: &Path) -> Result<Vec<String>, String> {
     Ok(removed)
 }
 
+/// Pemulihan Projects dari storage legacy/.bak (v0.4.6): merge
+/// kunci non-auth dari semua storage/<slug>.json + .bak ke
+/// storage bersama default.json. Sumber tidak dihapus, tujuan
+/// dibackup .bak dulu, kunci yang sudah ada di tujuan menang
+/// kecuali kunci project/workspace/conversation dari sumber yang
+/// lebih kaya (panjang JSON lebih besar) — data lama tidak hilang.
+pub fn recover_shared_storage(data_dir: &Path) -> Result<(usize, Vec<String>), String> {
+    let Some(shared) = storage_path(data_dir, "default") else {
+        return Ok((0, Vec::new()));
+    };
+    let mut checked = vec![shared.display().to_string()];
+    let mut items = match load_snapshot(&shared) {
+        Json::Object(items) => items,
+        _ => Vec::new(),
+    };
+    let mut merged = 0usize;
+    let dir = data_dir.join("storage");
+    let mut sources: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if (name.ends_with(".json") || name.ends_with(".json.bak")) && path != shared {
+                sources.push(path);
+            }
+        }
+    }
+    sources.sort();
+    for source in sources {
+        checked.push(source.display().to_string());
+        let Json::Object(source_items) = load_snapshot(&source) else {
+            continue;
+        };
+        for (key, value) in source_items {
+            if is_auth_storage_key(&key) {
+                continue;
+            }
+            match items.iter_mut().find(|(k, _)| *k == key) {
+                None => {
+                    items.push((key, value));
+                    merged += 1;
+                }
+                Some(slot) => {
+                    let lower = key.to_ascii_lowercase();
+                    let rich = lower.contains("project")
+                        || lower.contains("workspace")
+                        || lower.contains("conversation");
+                    if rich && value.to_string_compact().len() > slot.1.to_string_compact().len() {
+                        slot.1 = value;
+                        merged += 1;
+                    }
+                }
+            }
+        }
+    }
+    if merged > 0 {
+        if shared.exists() {
+            let _ = std::fs::copy(&shared, backup_path(&shared));
+        }
+        if let Some(parent) = shared.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = shared.with_extension("tmp");
+        std::fs::write(&tmp, Json::Object(items).to_string_compact())
+            .map_err(|e| format!("Gagal menulis storage pemulihan: {e}"))?;
+        let _ = std::fs::remove_file(&shared);
+        std::fs::rename(&tmp, &shared)
+            .map_err(|e| format!("Gagal menyimpan storage pemulihan: {e}"))?;
+    }
+    Ok((merged, checked))
+}
+
 pub fn load_snapshot(path: &Path) -> Json {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Json::Object(Vec::new());
@@ -742,6 +814,35 @@ mod tests {
         assert!(after.contains("projects.list"));
         assert!(!after.contains("oauth_token"));
         assert!(backup_path(&path).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recover_shared_storage_merges_legacy_and_bak() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustivity-storage-recover-{}-{}",
+            std::process::id(),
+            crate::profile::now_epoch()
+        ));
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("default.json"), r#"{"projects.list":"[]"}"#).unwrap();
+        std::fs::write(
+            storage.join("akun-2.json"),
+            r#"{"projects.list":"[\"GensEx\",\"pb\"]","auth.session":"x"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            storage.join("akun-2.json.bak"),
+            r#"{"workspace.recent":"w"}"#,
+        )
+        .unwrap();
+        let (merged, checked) = recover_shared_storage(&dir).unwrap();
+        assert!(merged >= 2 && checked.len() >= 3);
+        let after = std::fs::read_to_string(storage.join("default.json")).unwrap();
+        assert!(after.contains("GensEx") && after.contains("workspace.recent"));
+        assert!(!after.contains("auth.session"));
+        assert!(storage.join("akun-2.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

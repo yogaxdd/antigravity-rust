@@ -18,6 +18,14 @@
   tercatat nama file-nya di log host.
 - **Tombol "Bersihkan sesi & login ulang"** di account manager
   bila akun baru masih terbaca login lama, dengan konfirmasi.
+- **Pulihkan Projects + satu folder bersama**: tombol di account
+  manager dan tray. Merge kunci project/workspace dari storage
+  legacy/.bak ke storage bersama, salin file data profil lama
+  yang belum ada ke `~/.gemini/antigravity` tanpa menimpa dan
+  tanpa menghapus sumber. Home, app_data_dir, dan
+  nativeStorage/localStorage mirror sama untuk semua akun
+  token-swap. Lokasi data yang dicek tercatat di log host
+  (tanpa isi chat).
 - **Redesign account manager/splash**: kartu akun bersih modern,
   badge kecil, tombol konsisten, section Tambah akun / Import /
   Callback rapi, responsif, tanpa box kusam bertumpuk.
