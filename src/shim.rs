@@ -10,6 +10,9 @@
 //! "tidak ada update dari host" dan menyuruh update lewat installer resmi.
 
 pub struct ShimConfig {
+    /// Csrf awal saja; tiap spawn core host membuat csrf baru dan shim
+    /// membacanya dari query URL UI (`?csrf_token=...`), jadi nilai ini
+    /// hanya fallback sebelum navigasi pertama.
     pub csrf_token: String,
     pub ide_version: String,
     pub home_dir: String,
@@ -60,7 +63,9 @@ pub fn build_shim(config: &ShimConfig) -> String {
             "\"theme\":\"system\",",
             "\"locale\":\"en\",",
             "\"host\":\"agy-host-rust\",",
-            "\"hostVersion\":\"0.1.0\"",
+            "\"profileSlug\":__agyProfileSlug,",
+            "\"profileName\":__agyProfileName,",
+            "\"hostVersion\":\"0.2.0\"",
             "}}"
         ),
         csrf = json_string(&config.csrf_token),
@@ -72,7 +77,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
     let endpoints = "{\"core\":__agyOrigin,\"core_http\":__agyOrigin,\"enginePort\":__agyPort}";
 
     format!(
-        r#"(function () {{
+        r##"(function () {{
   "use strict";
   function ipc(message) {{
     try {{
@@ -84,10 +89,36 @@ pub fn build_shim(config: &ShimConfig) -> String {
   function hostLog(message) {{ ipc("log:" + String(message)); }}
   var __agyOrigin = window.location.origin || "";
   var __agyPort = parseInt(window.location.port, 10) || 0;
+  // Runtime per-spawn dari host lewat fragment URL (#agyhost=<json
+  // ter-encode>): csrf baru + profil aktif + home profil. Fragment
+  // tidak terkirim ke server; shim membersihkannya dari URL sebelum
+  // script UI jalan. Fallback csrf dari query ?csrf_token=.
+  var __agyRuntime = {{}};
+  try {{
+    var __agyHash = window.location.hash || "";
+    if (__agyHash.indexOf("#agyhost=") === 0) {{
+      __agyRuntime = JSON.parse(decodeURIComponent(__agyHash.slice(9))) || {{}};
+      try {{
+        window.history.replaceState(null, "",
+          window.location.pathname + window.location.search);
+      }} catch (e) {{ /* abaikan */ }}
+    }}
+  }} catch (e) {{ __agyRuntime = {{}}; }}
+  var __agyCsrf = __agyRuntime.csrf || "";
+  if (!__agyCsrf) {{
+    try {{
+      __agyCsrf = new URLSearchParams(window.location.search).get("csrf_token") || "";
+    }} catch (e) {{ __agyCsrf = ""; }}
+  }}
+  if (!__agyCsrf) {{ __agyCsrf = {csrf}; }}
+  var __agyProfileSlug = __agyRuntime.profileSlug || "default";
+  var __agyProfileName = __agyRuntime.profileName || "Akun utama";
+  var __agyHome = __agyRuntime.home || {home};
+  var __agyAppDataDir = __agyRuntime.appDataDir || {appdata};
 
   window.__APP_CONFIG__ = {app_config};
   window.__AG_ENDPOINTS__ = {endpoints};
-  window.__AG_CSRF__ = {csrf};
+  window.__AG_CSRF__ = __agyCsrf;
   window.__AG_LANG__ = "en";
   window.__AG_RESOLVED_LANG__ = "en";
   window.__AG_HOST_THEME__ = "system";
@@ -100,7 +131,10 @@ pub fn build_shim(config: &ShimConfig) -> String {
   // Bridge host eksplisit. Semua fungsi di sini benar-benar bekerja,
   // kecuali yang ditandai no-op di komentarnya.
   window.__AGY_HOST__ = Object.freeze({{
-    version: "0.1.1",
+    version: "0.2.0",
+    profileSlug: __agyProfileSlug,
+    profileName: __agyProfileName,
+    switchAccount: function () {{ ipc("switchAccount:"); }},
     platform: "win32",
     openUrl: function (url) {{ ipc("openUrl:" + String(url || "")); }},
     log: hostLog,
@@ -109,15 +143,15 @@ pub fn build_shim(config: &ShimConfig) -> String {
     // tapi TIDAK berbagi storage dengan Antigravity resmi (Electron).
     storage: Object.freeze({{
       getItem: function (key) {{
-        try {{ return window.localStorage.getItem("agyhost:" + key); }}
+        try {{ return window.localStorage.getItem("agyhost:" + __agyProfileSlug + ":" + key); }}
         catch (e) {{ return null; }}
       }},
       setItem: function (key, value) {{
-        try {{ window.localStorage.setItem("agyhost:" + key, String(value)); }}
+        try {{ window.localStorage.setItem("agyhost:" + __agyProfileSlug + ":" + key, String(value)); }}
         catch (e) {{ hostLog("storage setItem gagal: " + e); }}
       }},
       removeItem: function (key) {{
-        try {{ window.localStorage.removeItem("agyhost:" + key); }}
+        try {{ window.localStorage.removeItem("agyhost:" + __agyProfileSlug + ":" + key); }}
         catch (e) {{ /* abaikan */ }}
       }}
     }})
@@ -205,12 +239,27 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }};
   }});
 
-  hostLog("shim AgyHost terpasang (origin " + __agyOrigin + ")");
+  // Fast switch account dari dalam UI core: Ctrl+Shift+A -> host
+  // mematikan core bersih lalu menampilkan pemilih profil.
+  try {{
+    window.addEventListener("keydown", function (event) {{
+      if (event.ctrlKey && event.shiftKey &&
+          (event.key === "A" || event.key === "a")) {{
+        event.preventDefault();
+        ipc("switchAccount:");
+      }}
+    }}, true);
+  }} catch (e) {{ /* abaikan */ }}
+
+  hostLog("shim AgyHost terpasang (origin " + __agyOrigin +
+          ", profil " + __agyProfileSlug + ")");
 }})();
-"#,
+"##,
         app_config = app_config,
         endpoints = endpoints,
         csrf = json_string(&config.csrf_token),
+        home = json_string(&config.home_dir),
+        appdata = json_string(&config.app_data_dir),
     )
 }
 
@@ -232,5 +281,7 @@ mod tests {
         assert!(!shim.contains("https://127.0.0.1"));
         assert!(shim.contains(r"C:\\Users\\Yoga"));
         assert!(shim.contains("agy-host-rust-no-updater"));
+        assert!(shim.contains("switchAccount:"));
+        assert!(shim.contains("#agyhost="));
     }
 }

@@ -9,17 +9,27 @@ saja dan menggantinya dengan host Rust kecil (wry/tao + WebView2 bawaan
 Windows). Core agent, model, login Google, dan kuota tetap punya Google
 sepenuhnya.
 
-**Repo ini tidak membundel binary atau UI Google apa pun.** AgyHost
-menjalankan `language_server.exe` dari instalasi Antigravity resmi di PC
-kamu sendiri. Tanpa Antigravity resmi terinstall, AgyHost tidak bisa jalan.
+**ZIP ini tidak berisi `language_server` Google.** Binary itu tertutup
+milik Google; membundel/redistribusinya tidak benar dan cepat basi.
+Sebagai gantinya AgyHost **auto-provision core saat first-run**: bila
+core belum ada, splash menawarkan tombol **Download core resmi** —
+host mengunduh installer Windows x64 resmi langsung dari
+antigravity.google atas klik kamu, memverifikasi tanda tangan
+Authenticode **Google LLC** sebelum menjalankan apa pun, lalu
+menginstallnya silent per-user dan langsung jalan sendiri. Di PC yang
+sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
+pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
+dijalankan AgyHost.
 
-Status: **prototipe v0.1.1.** Tes pertama di LOQ (22 Des 2026): jendela
-terbuka dan core berhasil spawn, tapi WebView2 menampilkan
-`ERR_SSL_PROTOCOL_ERROR` — core ternyata melayani plain HTTP di port
-loopback-nya, bukan HTTPS self-signed seperti asumsi v0.1. v0.1.1
-mem-probe skema (http/https) sebelum navigasi dan membuka splash gelap
-bergaya Antigravity selama core menyala. UI core kebuka penuh setelah
-probe **belum terverifikasi**; lihat daftar di bawah.
+Status: **v0.2.0** (fast switch account + auto-provision core).
+Tes pertama di LOQ (22 Des 2026, v0.1): jendela terbuka dan core
+berhasil spawn, tapi WebView2 menampilkan `ERR_SSL_PROTOCOL_ERROR` —
+core ternyata melayani plain HTTP di port loopback-nya, bukan HTTPS
+self-signed seperti asumsi v0.1. v0.1.1 mem-probe skema (http/https)
+sebelum navigasi dan membuka splash gelap bergaya Antigravity selama
+core menyala. UI core kebuka penuh setelah probe, login profil baru,
+switch saat jalan, dan auto-provision **belum terverifikasi** di LOQ;
+lihat daftar di bawah.
 
 ## Kenapa
 
@@ -33,8 +43,8 @@ bagian host-nya; core Go Google tetap makan RAM-nya sendiri, jadi totalnya
 1. Push repo ini ke GitHub (`yogaxdd/antigravity-rust`).
 2. Workflow `.github/workflows/build-windows.yml` jalan otomatis di
    `windows-latest`: `cargo test --release`, `cargo build --release`,
-   lalu membungkus `AgyHost.exe` + README jadi
-   `AgyHost-windows-portable.zip`.
+   lalu membungkus full pack `AgyHost.exe` + README + CHANGELOG jadi
+   `AgyHost-windows-portable.zip` (tetap tanpa binary Google).
 3. Download artifact `AgyHost-windows-portable` dari tab Actions.
 
 Build lokal di Windows juga bisa kalau ada Rust stable:
@@ -42,8 +52,8 @@ Build lokal di Windows juga bisa kalau ada Rust stable:
 
 ## Cara jalan di LOQ
 
-Syarat: Windows 11 (WebView2 sudah bawaan) + Antigravity resmi terinstall
-dan pernah dibuka normal minimal sekali.
+Syarat: Windows 11 (WebView2 sudah bawaan). Antigravity resmi **tidak
+perlu** diinstall manual dulu — lihat auto-provision di bawah.
 
 1. Ekstrak ZIP portable, jalankan `AgyHost.exe`.
 2. AgyHost mencari core di:
@@ -51,7 +61,21 @@ dan pernah dibuka normal minimal sekali.
      (layout baru), atau
    - `...\resources\app\extensions\antigravity\bin\language_server_windows_x64.exe`
      (layout lama).
-3. Jendela "Antigravity" langsung terbuka dengan splash gelap inline
+3. **Core belum ada?** Splash first-run menampilkan tombol
+   **Download core resmi**. Klik = host mencari URL installer Windows
+   x64 resmi (parse halaman https://antigravity.google/download,
+   fallback feed rilis hub Google; URL divalidasi ketat ke bucket
+   `storage.googleapis.com/antigravity-public/antigravity-hub/...`),
+   mengunduhnya dengan progres % di splash memakai `curl.exe` bawaan
+   Windows, memverifikasi Authenticode harus **Valid + signer
+   O=Google LLC** (gagal = file dihapus, tidak ada yang dijalankan),
+   lalu menjalankan installer NSIS silent per-user (`/S`), menghapus
+   installer sementara, dan lanjut spawn core seperti biasa. Unduhan
+   hanya atas klik kamu, tidak pernah otomatis diam-diam. Ada juga
+   tombol buka halaman download resmi + Coba lagi sebagai fallback
+   manual. Installer sementara disimpan di
+   `%LOCALAPPDATA%\AgyHost\downloads\` dan dihapus setelah selesai.
+4. Jendela "Antigravity" langsung terbuka dengan splash gelap inline
    (logo orbit+A buatan sendiri, status Bahasa Indonesia). Core di-spawn
    di background dengan flag yang sama seperti host Electron resmi
    (`--standalone`, `--https_server_port 0`, `--csrf_token <uuid>`,
@@ -61,9 +85,9 @@ dan pernah dibuka normal minimal sekali.
    di-probe (GET HTTP polos tanpa csrf: respons `HTTP/...` = plain HTTP,
    byte non-HTTP/koneksi ditutup = HTTPS) dan WebView2 dinavigasi ke
    origin hasil probe. Hasil probe tercatat di log host.
-4. Core gagal/timeout/mati di tengah jalan = halaman error inline gaya
+5. Core gagal/timeout/mati di tengah jalan = halaman error inline gaya
    sama (pesan + lokasi log + tombol Coba lagi), bukan dialog polos.
-5. Tutup jendela = core dimatikan (kill manual + Windows job object
+6. Tutup jendela = core dimatikan (kill manual + Windows job object
    `KILL_ON_JOB_CLOSE`, jadi host crash pun core tidak jadi orphan).
 
 Opsi command line:
@@ -73,6 +97,8 @@ AgyHost.exe --core "C:\path\ke\language_server.exe"   # override lokasi core
             --ide-version 2.42.1                      # override versi Antigravity
             --app-data-dir antigravity                # folder data core (default)
             --port-timeout 60                         # detik tunggu port core
+            --profile akun-kedua                      # langsung start profil ini
+            --list-profiles                           # cetak daftar profil
             --devtools                                # devtools WebView2
 ```
 
@@ -85,8 +111,33 @@ output core dan error UI). Profil WebView2 di
 error fatal ditampilkan sebagai dialog + ditulis ke log.
 
 Jangan jalankan AgyHost dan Antigravity resmi bersamaan dengan
-`--app-data-dir` yang sama sebelum jelas aman: dua core bisa berebut
+profil default yang sama sebelum jelas aman: dua core bisa berebut
 data/token yang sama.
+
+## Fast switch account (v0.2)
+
+- **Akun utama** (default): perilaku lama persis. Home asli,
+  `--app_data_dir antigravity`, login + percakapan Antigravity resmi
+  langsung kebawa, tidak login ulang.
+- **Akun tambahan**: tiap profil punya home sendiri di
+  `%LOCALAPPDATA%\AgyHost\profiles\<slug>\home`. Core di-spawn dengan
+  env `HOME`+`USERPROFILE` menunjuk ke sana, jadi state dan token core
+  (`$HOME\.gemini\jetski-standalone-oauth-token`) terisolasi per
+  profil. Host tidak pernah membaca/menyalin/mencatat isi token; yang
+  disimpan host hanya metadata di
+  `%LOCALAPPDATA%\AgyHost\profiles.json` (nama, slug, waktu).
+- Akun baru **mulai dari nol**: login sekali di profil itu, sesudahnya
+  token tersimpan oleh core di home profilnya, jadi pindah akun tidak
+  perlu login ulang. Percakapan dan setting tiap profil terpisah.
+- Cara ganti: bila ada lebih dari satu profil, splash menampilkan
+  pemilih akun saat start (profil terakhir ditandai). Di dalam UI
+  core, tekan **Ctrl+Shift+A** — core dimatikan bersih, pemilih
+  tampil, klik akun = spawn ulang dengan port+csrf baru, tanpa
+  restart exe. Tambah akun dari pemilih (isi nama, Enter); hapus akun
+  tambahan dari pemilih dengan konfirmasi (menghapus token+data
+  profil itu permanen; Akun utama tidak bisa dihapus).
+- CLI: `--profile <slug>` langsung start profil tertentu,
+  `--list-profiles` mencetak daftar profil.
 
 ## Peringatan bug SSD — cek versi core dulu
 
@@ -156,11 +207,20 @@ Jangan percaya klaim ringan sebelum angka ini ada. Di LOQ:
 Ukur juga setelah satu sesi agent nyata, bukan cuma idle — core bisa
 tumbuh saat indexing/tool berjalan.
 
-## Belum terverifikasi (v0.1.1)
+## Belum terverifikasi (v0.2.0)
 
 Sudah terbukti dari tes LOQ pertama: jendela terbuka, core spawn, port
 ter-parse, dan skema core di mesin itu plain HTTP (bukan HTTPS).
-Sisanya baru terbukti setelah tes ulang v0.1.1 di LOQ:
+Sisanya baru terbukti setelah tes v0.2.0 di LOQ:
+
+- **Auto-provision core**: resolusi URL dari halaman download/feed,
+  unduhan + progres, verifikasi Authenticode Google LLC, dan install
+  silent `/S` belum pernah dijalankan end-to-end di mesin tanpa core.
+  Bila salah satu tahap mentok, splash menyediakan fallback buka
+  halaman download resmi + Coba lagi.
+- **Fast switch account**: login profil baru (OAuth callback ke core
+  dengan home profil), Ctrl+Shift+A saat UI jalan, dan isolasi token
+  antar-profil belum terverifikasi di LOQ.
 
 - **UI kebuka setelah probe**: belum terverifikasi. Probe + build hijau
   bukan bukti UI tampil; bridge storage bisa jadi penghalang berikutnya.
@@ -193,9 +253,11 @@ Sisanya baru terbukti setelah tes ulang v0.1.1 di LOQ:
 ## Struktur
 
 ```
-src/main.rs   jendela tao + WebView2, splash dulu, navigasi terkunci loopback
+src/main.rs   jendela tao + WebView2, state profil/provision, navigasi terkunci
 src/core.rs   locate/spawn core, parse port, probe skema, cek versi, csrf
-src/splash.rs splash + halaman error inline gelap gaya Antigravity
+src/profile.rs profil akun: slug, metadata profiles.json, home per profil
+src/provision.rs unduh+verifikasi+install core resmi saat first-run
+src/splash.rs splash, pemilih profil, provision, error inline gelap
 assets/       ikon orbit+A buatan sendiri (.ico exe + .rgba jendela)
 build.rs      pasang ikon exe Windows via winresource
 src/shim.rs   shim JS bridge (config, storage, updater no-op, mic)

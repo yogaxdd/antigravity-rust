@@ -1,21 +1,23 @@
-//! AgyHost v0.1.1 — host Rust ringan pengganti Electron untuk Antigravity.
+//! AgyHost v0.2.0 — host Rust ringan pengganti Electron untuk Antigravity.
 //!
 //! Arsitektur (pilihan A): UI/host = Rust + wry/tao + WebView2,
-//! core agent = `language_server.exe` Go milik Google dari instalasi
-//! Antigravity resmi user sendiri. Repo ini tidak membundel binary/UI
-//! Google apa pun.
+//! core agent = `language_server.exe` Go milik Google. Repo/ZIP ini
+//! tidak membundel binary/UI Google apa pun. Bila core belum ada,
+//! first-run menawarkan unduh installer resmi langsung dari Google
+//! (klik user -> verifikasi Authenticode Google LLC -> install silent),
+//! lalu AgyHost jalan sendiri tanpa pernah menjalankan Electron resmi.
 //!
-//! Alur: locate core -> cek versi (peringatan bug SSD) -> jendela +
-//! splash gelap inline -> spawn core di background dengan flag resmi ->
-//! parse port loopback -> probe skema http/https -> navigasi WebView2
-//! ke UI core dengan shim bridge -> jendela ditutup = core dimatikan
-//! (kill + job object), tidak ada orphan. Core gagal = halaman error
-//! inline gaya sama, bukan dialog/putih polos.
+//! v0.2: fast switch account berbasis profil terpisah. Profil default
+//! "Akun utama" = perilaku lama persis (home asli, data resmi kebawa).
+//! Profil tambahan punya home sendiri; token+state core terisolasi per
+//! profil. Ganti akun: pemilih di splash atau Ctrl+Shift+A di UI core.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod core;
 mod log;
+mod profile;
+mod provision;
 mod shim;
 mod splash;
 mod win;
@@ -33,11 +35,18 @@ use wry::{NewWindowResponse, PermissionKind, PermissionResponse, WebContext, Web
 use wry::WebViewBuilderExtWindows;
 
 enum UserEvent {
-    Status(String),
-    CoreReady(Box<core::RunningCore>, String),
-    CoreFailed(String),
-    CoreExited,
+    Status(u64, String),
+    Progress(u64, f32, String),
+    CoreReady(u64, Box<core::RunningCore>, String),
+    CoreFailed(u64, String),
+    CoreExited(u64),
+    ProvisionDone(u64, Result<(), String>),
     Retry,
+    SwitchAccount,
+    SelectProfile(String),
+    AddProfile(String),
+    DeleteProfile(String),
+    ProvisionDownload,
 }
 
 /// Origin core yang boleh dinavigasi top-level; diisi setelah probe
@@ -50,7 +59,23 @@ struct Args {
     app_data_dir: String,
     port_timeout_secs: u64,
     devtools: bool,
+    profile: Option<String>,
+    list_profiles: bool,
 }
+
+const HELP: &str = "AgyHost v0.2.0 — host Rust untuk core Antigravity resmi.\n\n\
+Opsi:\n\
+\x20 --core <path>          path language_server.exe (atau env AGY_CORE_PATH)\n\
+\x20 --ide-version <versi>  override versi Antigravity, mis. 2.42.1\n\
+\x20 --app-data-dir <nama>  folder data core (default: antigravity)\n\
+\x20 --port-timeout <detik> batas tunggu port core (default: 60)\n\
+\x20 --profile <slug>       langsung start profil ini (default = Akun utama)\n\
+\x20 --list-profiles        cetak daftar profil lalu keluar\n\
+\x20 --devtools             aktifkan devtools WebView2\n\n\
+Fast switch account: Ctrl+Shift+A di UI, atau pemilih profil saat start\n\
+bila ada lebih dari satu profil. ZIP ini tidak berisi language_server;\n\
+bila core belum ada, first-run menawarkan unduh installer resmi dari\n\
+Google (verifikasi tanda tangan Google LLC sebelum install).";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
@@ -59,6 +84,8 @@ fn parse_args() -> Result<Args, String> {
         app_data_dir: "antigravity".to_string(),
         port_timeout_secs: 60,
         devtools: cfg!(debug_assertions),
+        profile: None,
+        list_profiles: false,
     };
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
@@ -86,19 +113,15 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| format!("--port-timeout tidak valid: {value}"))?;
             }
-            "--devtools" => args.devtools = true,
-            "--help" | "-h" => {
-                return Err(
-                    "AgyHost v0.1.1 — host Rust untuk core Antigravity resmi.\n\n\
-                     Opsi:\n\
-                     \x20 --core <path>          path language_server.exe (atau env AGY_CORE_PATH)\n\
-                     \x20 --ide-version <versi>  override versi Antigravity, mis. 2.42.1\n\
-                     \x20 --app-data-dir <nama>  folder data core (default: antigravity)\n\
-                     \x20 --port-timeout <detik> batas tunggu port core (default: 60)\n\
-                     \x20 --devtools             aktifkan devtools WebView2"
-                        .to_string(),
+            "--profile" => {
+                args.profile = Some(
+                    iter.next()
+                        .ok_or("--profile butuh slug profil (lihat --list-profiles)")?,
                 );
             }
+            "--list-profiles" => args.list_profiles = true,
+            "--devtools" => args.devtools = true,
+            "--help" | "-h" => return Err(HELP.to_string()),
             other => {
                 return Err(format!(
                     "Argumen tidak dikenal: {other}\nJalankan dengan --help."
@@ -109,7 +132,8 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
-/// Folder data host sendiri: %LOCALAPPDATA%\AgyHost (log + profil WebView2).
+/// Folder data host sendiri: %LOCALAPPDATA%\AgyHost
+/// (log, profil WebView2, profiles.json, home profil tambahan).
 fn host_data_dir() -> PathBuf {
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(local_app_data).join("AgyHost");
@@ -119,6 +143,8 @@ fn host_data_dir() -> PathBuf {
 
 fn fatal(message: &str) -> ! {
     host_log!("FATAL: {message}");
+    win::attach_parent_console();
+    eprintln!("{message}");
     win::message_box("AgyHost", message);
     std::process::exit(1);
 }
@@ -134,9 +160,8 @@ fn is_loopback_core_url(url: &str, allowed: &AllowedOrigin) -> bool {
     }
 }
 
-/// URL loopback ke port core tapi skemanya salah (mis. UI mencoba https
-/// padahal probe bilang http): blokir di tempat, jangan lempar ke
-/// browser default.
+/// URL loopback ke port core tapi skemanya salah: blokir di tempat,
+/// jangan lempar ke browser default.
 fn is_loopback_wrong_scheme(url: &str, allowed: &AllowedOrigin) -> bool {
     let guard = allowed.lock().unwrap();
     match *guard {
@@ -159,116 +184,287 @@ fn open_external_checked(url: &str) {
     }
 }
 
+/// Decode persen-encoding sederhana untuk nama profil dari IPC splash.
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Encode komponen URI untuk fragment runtime shim.
+fn percent_encode(raw: &str) -> String {
+    let mut out = String::new();
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn json_escape(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 struct SpawnParams {
+    generation: u64,
     core_path: PathBuf,
     ide_version: String,
-    csrf_token: String,
     app_data_dir: String,
     port_timeout: Duration,
+    profile: profile::Profile,
+    data_dir: PathBuf,
 }
 
 fn spawn_in_background(proxy: EventLoopProxy<UserEvent>, params: SpawnParams) {
     std::thread::spawn(move || {
-        let _ = proxy.send_event(UserEvent::Status("Menyalakan core…".to_string()));
+        let generation = params.generation;
+        let _ = proxy.send_event(UserEvent::Status(
+            generation,
+            format!("Menyalakan core ({})…", params.profile.name),
+        ));
+        // Csrf BARU tiap spawn (termasuk ganti akun / coba lagi).
+        let csrf_token = core::new_csrf_token();
+        let home_env = profile::home_env(&params.data_dir, &params.profile.slug);
+        let home_dir = home_env
+            .first()
+            .map(|(_, p)| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| {
+                std::env::var("USERPROFILE")
+                    .or_else(|_| std::env::var("HOME"))
+                    .unwrap_or_default()
+            });
         match core::spawn_core(
             &core::CoreConfig {
                 core_path: params.core_path,
                 ide_version: params.ide_version,
-                csrf_token: params.csrf_token.clone(),
-                app_data_dir: params.app_data_dir,
+                csrf_token: csrf_token.clone(),
+                app_data_dir: params.app_data_dir.clone(),
+                profile_slug: params.profile.slug.clone(),
+                home_env,
             },
             params.port_timeout,
         ) {
             Ok(running) => {
+                // Runtime per-spawn untuk shim lewat fragment (dibersihkan
+                // shim dari URL sebelum script UI jalan).
+                let runtime = format!(
+                    "{{\"csrf\":\"{}\",\"profileSlug\":\"{}\",\"profileName\":\"{}\",\
+                     \"home\":\"{}\",\"appDataDir\":\"{}\"}}",
+                    json_escape(&csrf_token),
+                    json_escape(&params.profile.slug),
+                    json_escape(&params.profile.name),
+                    json_escape(&home_dir),
+                    json_escape(&format!("{home_dir}\\.gemini\\{}", params.app_data_dir)),
+                );
                 let url = format!(
-                    "{}://127.0.0.1:{}/?csrf_token={}",
+                    "{}://127.0.0.1:{}/?csrf_token={}#agyhost={}",
                     running.scheme.as_str(),
                     running.port,
-                    params.csrf_token
+                    csrf_token,
+                    percent_encode(&runtime)
                 );
-                let _ = proxy.send_event(UserEvent::Status("Menghubungkan ke UI…".to_string()));
-                let _ = proxy.send_event(UserEvent::CoreReady(Box::new(running), url));
+                let _ = proxy.send_event(UserEvent::Status(
+                    generation,
+                    "Menghubungkan ke UI…".to_string(),
+                ));
+                let _ = proxy.send_event(UserEvent::CoreReady(generation, Box::new(running), url));
             }
             Err(message) => {
-                let _ = proxy.send_event(UserEvent::CoreFailed(message));
+                let _ = proxy.send_event(UserEvent::CoreFailed(generation, message));
             }
         }
     });
 }
 
 fn window_icon() -> Option<tao::window::Icon> {
-    // Ikon orbit+A 64x64 RGBA mentah, digenerate sendiri (assets/).
     tao::window::Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok()
+}
+
+/// State host yang berubah selama app jalan (profil, core, generasi).
+/// Generasi naik tiap ganti akun/retry/provision supaya hasil spawn
+/// lama yang terlambat tidak menimpa state baru.
+struct HostState {
+    data_dir: PathBuf,
+    store: profile::ProfileStore,
+    current: profile::Profile,
+    core_path: Option<PathBuf>,
+    tried_paths: Vec<String>,
+    ide_version: String,
+    version_warned: bool,
+    generation: u64,
+    running: Option<Arc<Mutex<core::RunningCore>>>,
+    provisioning: bool,
+}
+
+impl HostState {
+    fn save_store(&self) {
+        if let Err(e) = profile::save_store(&self.data_dir, &self.store) {
+            host_log!("PERINGATAN: gagal menyimpan profiles.json: {e}");
+        }
+    }
+
+    fn stop_core(&mut self, allowed: &AllowedOrigin) {
+        if let Some(old) = &self.running {
+            old.lock().unwrap().shutdown();
+        }
+        self.running = None;
+        *allowed.lock().unwrap() = None;
+    }
+
+    /// Deteksi versi + peringatan bug SSD sekali per core yang ditemukan.
+    fn refresh_version(&mut self, override_version: Option<&str>) {
+        let Some(core_path) = &self.core_path else {
+            return;
+        };
+        self.ide_version = override_version
+            .map(str::to_string)
+            .or_else(|| core::detect_ide_version(core_path))
+            .unwrap_or_else(|| {
+                host_log!(
+                    "PERINGATAN: versi Antigravity tidak terdeteksi; pakai 0.0.0. \
+                     Gunakan --ide-version <versi> bila UI menolak."
+                );
+                "0.0.0".to_string()
+            });
+        if self.version_warned {
+            return;
+        }
+        self.version_warned = true;
+        match core::parse_version(&self.ide_version) {
+            Some(version) if version < core::MIN_SAFE_VERSION => {
+                let message = format!(
+                    "PERINGATAN BUG SSD: Antigravity terdeteksi versi {}, \
+                     di bawah 2.40.1.\n\n\
+                     Versi lama punya bug fatal: task log command background \
+                     di-rewrite penuh kira-kira tiap detik dan bisa menulis \
+                     ratusan GB ke SSD dalam beberapa jam.\n\n\
+                     Update Antigravity resmi ke 2.40.1+ dulu sebelum memakai \
+                     host ini untuk command background panjang. Host tetap \
+                     dilanjutkan atas risiko sendiri.",
+                    self.ide_version
+                );
+                host_log!("{message}");
+                win::message_box("AgyHost — peringatan bug SSD", &message);
+            }
+            Some(_) => {
+                host_log!(
+                    "versi Antigravity {} >= 2.40.1 (fix bug SSD)",
+                    self.ide_version
+                );
+            }
+            None => {
+                host_log!(
+                    "versi '{}' tidak bisa diparse; cek bug SSD manual",
+                    self.ide_version
+                );
+            }
+        }
+    }
 }
 
 fn main() {
     let data_dir = host_data_dir();
     let log_path = data_dir.join("logs").join("agy-host.log");
     log::init(&log_path);
-    host_log!("=== AgyHost v0.1.1 start ===");
+    host_log!("=== AgyHost v0.2.0 start ===");
 
     let args = match parse_args() {
         Ok(args) => args,
         Err(message) => fatal(&message),
     };
 
-    // 1) Locate core dari instalasi resmi (cepat, sebelum splash).
-    let core_path = match core::locate_core(args.core_override.as_deref()) {
-        Ok(path) => path,
-        Err(tried) => {
-            let list = tried
-                .iter()
-                .map(|p| format!("- {}", p.display()))
-                .collect::<Vec<_>>()
-                .join("\n");
-            fatal(&format!(
-                "Core Antigravity (language_server.exe) tidak ditemukan.\n\n\
-                 Path yang dicoba:\n{list}\n\n\
-                 Install Antigravity resmi dulu, atau arahkan manual:\n\
-                 AgyHost.exe --core \"C:\\path\\ke\\language_server.exe\"\n\
-                 (atau set environment variable AGY_CORE_PATH)."
-            ));
-        }
-    };
-    host_log!("core ditemukan: {}", core_path.display());
+    let store = profile::load_store(&data_dir);
 
-    // 2) Versi + peringatan bug SSD.
-    let ide_version = args
-        .ide_version_override
-        .clone()
-        .or_else(|| core::detect_ide_version(&core_path))
-        .unwrap_or_else(|| {
-            host_log!(
-                "PERINGATAN: versi Antigravity tidak terdeteksi; pakai 0.0.0. \
-                 Gunakan --ide-version <versi> bila UI menolak."
-            );
-            "0.0.0".to_string()
-        });
-    match core::parse_version(&ide_version) {
-        Some(version) if version < core::MIN_SAFE_VERSION => {
-            let message = format!(
-                "PERINGATAN BUG SSD: Antigravity terdeteksi versi {ide_version}, \
-                 di bawah 2.40.1.\n\n\
-                 Versi lama punya bug fatal: task log command background \
-                 di-rewrite penuh kira-kira tiap detik dan bisa menulis \
-                 ratusan GB ke SSD dalam beberapa jam.\n\n\
-                 Update Antigravity resmi ke 2.40.1+ dulu sebelum memakai \
-                 host ini untuk command background panjang. Host tetap \
-                 dilanjutkan atas risiko sendiri."
-            );
-            host_log!("{message}");
-            win::message_box("AgyHost — peringatan bug SSD", &message);
+    if args.list_profiles {
+        win::attach_parent_console();
+        println!("Profil AgyHost (data: {}):", data_dir.display());
+        for p in store.all_profiles() {
+            let marker = if p.slug == store.last_profile {
+                " (terakhir dipakai)"
+            } else {
+                ""
+            };
+            println!("- {} [{}]{marker}", p.name, p.slug);
         }
-        Some(_) => {
-            host_log!("versi Antigravity {ide_version} >= 2.40.1 (fix bug SSD)");
-        }
-        None => {
-            host_log!("versi '{ide_version}' tidak bisa diparse; cek bug SSD manual");
-        }
+        return;
     }
 
-    // 3) Jendela + splash gelap langsung, core spawn di background.
-    let csrf_token = core::new_csrf_token();
+    // Profil awal: --profile eksplisit, atau terakhir dipakai.
+    let initial_slug = args
+        .profile
+        .clone()
+        .unwrap_or_else(|| store.last_profile.clone());
+    let Some(initial_profile) = store.find(&initial_slug) else {
+        fatal(&format!(
+            "Profil \"{initial_slug}\" tidak ditemukan.\n\n\
+             Lihat daftar profil: AgyHost.exe --list-profiles"
+        ));
+    };
+    // Pemilih ditampilkan bila >1 profil dan user tidak memaksa --profile.
+    let show_picker_first = args.profile.is_none() && !store.profiles.is_empty();
+
+    // Locate core; belum ada BUKAN fatal lagi — first-run provision.
+    let (core_path, tried_paths) = match core::locate_core(args.core_override.as_deref()) {
+        Ok(path) => {
+            host_log!("core ditemukan: {}", path.display());
+            (Some(path), Vec::new())
+        }
+        Err(tried) => {
+            host_log!("core tidak ditemukan; first-run provision ditawarkan");
+            (
+                None,
+                tried
+                    .iter()
+                    .map(|p| format!("- {}", p.display()))
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+
+    let mut state = HostState {
+        data_dir: data_dir.clone(),
+        store,
+        current: initial_profile,
+        core_path,
+        tried_paths,
+        ide_version: "0.0.0".to_string(),
+        version_warned: false,
+        generation: 0,
+        running: None,
+        provisioning: false,
+    };
+    state.refresh_version(args.ide_version_override.as_deref());
+
+    // Jendela + splash/picker/provision langsung.
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let window = match WindowBuilder::new()
         .with_title("Antigravity")
@@ -284,14 +480,21 @@ fn main() {
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_default();
     let shim_js = shim::build_shim(&shim::ShimConfig {
-        csrf_token: csrf_token.clone(),
-        ide_version: ide_version.clone(),
+        csrf_token: core::new_csrf_token(),
+        ide_version: state.ide_version.clone(),
         home_dir: home_dir.clone(),
         tmp_dir: std::env::temp_dir().to_string_lossy().into_owned(),
-        // Tebakan lokasi data core di Windows; UI mungkin tidak memakai
-        // field ini. Ditandai belum terverifikasi di README.
         app_data_dir: format!("{home_dir}\\.gemini\\{}", args.app_data_dir),
     });
+
+    let log_path_text = log_path.to_string_lossy().into_owned();
+    let initial_html = if state.core_path.is_none() {
+        splash::provision_html(&state.tried_paths, &log_path_text)
+    } else if show_picker_first {
+        splash::picker_html(&state.store.all_profiles(), &state.store.last_profile, None)
+    } else {
+        splash::splash_html()
+    };
 
     let allowed: AllowedOrigin = Arc::new(Mutex::new(None));
     let allowed_nav = Arc::clone(&allowed);
@@ -300,14 +503,13 @@ fn main() {
 
     let mut web_context = WebContext::new(Some(data_dir.join("webview2")));
     let builder = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_html(splash::splash_html())
+        .with_html(initial_html)
         .with_background_color((16, 16, 16, 255))
         .with_initialization_script_for_main_only(shim_js, true)
         .with_devtools(args.devtools)
         .with_autoplay(true)
         .with_clipboard(true)
         .with_permission_handler(|kind| match kind {
-            // Voice butuh mic; izin akhir tetap di tangan Windows/user.
             PermissionKind::Microphone => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
         })
@@ -320,6 +522,18 @@ fn main() {
                 win::open_external("ms-settings:privacy-microphone");
             } else if body == "retry:" {
                 let _ = ipc_proxy.send_event(UserEvent::Retry);
+            } else if body == "switchAccount:" {
+                let _ = ipc_proxy.send_event(UserEvent::SwitchAccount);
+            } else if let Some(slug) = body.strip_prefix("profile:select:") {
+                let _ = ipc_proxy.send_event(UserEvent::SelectProfile(slug.to_string()));
+            } else if let Some(name) = body.strip_prefix("profile:add:") {
+                let _ = ipc_proxy.send_event(UserEvent::AddProfile(percent_decode(name)));
+            } else if let Some(slug) = body.strip_prefix("profile:delete:") {
+                let _ = ipc_proxy.send_event(UserEvent::DeleteProfile(slug.to_string()));
+            } else if body == "provision:download" {
+                let _ = ipc_proxy.send_event(UserEvent::ProvisionDownload);
+            } else if body == "provision:openDownloadPage" {
+                open_external_checked(provision::DOWNLOAD_PAGE);
             } else if let Some(message) = body.strip_prefix("log:") {
                 crate::log::line(&format!("[ui] {message}"));
             } else {
@@ -337,8 +551,6 @@ fn main() {
                 host_log!("navigasi loopback skema salah diblokir: {url}");
                 false
             } else {
-                // Navigasi top-level keluar dari core (mis. OAuth Google)
-                // dibuka di browser default; WebView tetap di UI core.
                 open_external_checked(&url);
                 false
             }
@@ -355,14 +567,8 @@ fn main() {
             }
         });
 
-    // Sertifikat: skema core baru diketahui setelah probe, sedangkan
-    // argumen browser WebView2 harus ditentukan saat WebView dibuat
-    // (splash tampil duluan). Bila core ternyata HTTPS self-signed,
-    // --ignore-certificate-errors dibutuhkan; bila HTTP, argumen ini
-    // tidak berpengaruh ke UI utama (tidak ada TLS ke loopback) dan
-    // hanya menyentuh subresource https di dalam UI. Mitigasi tetap:
-    // navigasi top-level dikunci ke origin core hasil probe dan link
-    // eksternal dibuka di browser default. Lihat README.
+    // Lihat README "Risiko sertifikat loopback": argumen harus ditentukan
+    // sebelum skema core diketahui; navigasi dikunci ke origin probe.
     #[cfg(windows)]
     let builder = builder.with_additional_browser_args(
         "--ignore-certificate-errors \
@@ -379,57 +585,103 @@ fn main() {
         )),
     };
 
-    let spawn_params = SpawnParams {
-        core_path: core_path.clone(),
-        ide_version: ide_version.clone(),
-        csrf_token: csrf_token.clone(),
-        app_data_dir: args.app_data_dir.clone(),
-        port_timeout: Duration::from_secs(args.port_timeout_secs),
-    };
-    spawn_in_background(
-        event_loop.create_proxy(),
-        SpawnParams {
-            core_path: spawn_params.core_path.clone(),
-            ide_version: spawn_params.ide_version.clone(),
-            csrf_token: spawn_params.csrf_token.clone(),
-            app_data_dir: spawn_params.app_data_dir.clone(),
-            port_timeout: spawn_params.port_timeout,
-        },
+    let proxy = event_loop.create_proxy();
+    let app_data_dir_arg = args.app_data_dir.clone();
+    let port_timeout = Duration::from_secs(args.port_timeout_secs);
+    let core_override = args.core_override.clone();
+    let ide_version_override = args.ide_version_override.clone();
+
+    // Start awal: picker/provision menunggu klik; selain itu spawn.
+    if state.core_path.is_some() && !show_picker_first {
+        state.generation += 1;
+        state.store.mark_used(&state.current.slug.clone());
+        state.save_store();
+        spawn_in_background(
+            proxy.clone(),
+            SpawnParams {
+                generation: state.generation,
+                core_path: state.core_path.clone().unwrap(),
+                ide_version: state.ide_version.clone(),
+                app_data_dir: app_data_dir_arg.clone(),
+                port_timeout,
+                profile: state.current.clone(),
+                data_dir: state.data_dir.clone(),
+            },
+        );
+    }
+    host_log!(
+        "jendela tampil (core_ada={}, picker={}, profil={})",
+        state.core_path.is_some(),
+        show_picker_first,
+        state.current.slug
     );
 
-    let monitor_proxy = event_loop.create_proxy();
-    let retry_proxy = event_loop.create_proxy();
-    host_log!("splash tampil; core spawn di background");
-    let mut running: Option<Arc<Mutex<core::RunningCore>>> = None;
-    let log_path_text = log_path.to_string_lossy().into_owned();
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
+
+        // Helper lokal: spawn core untuk profil current (generasi baru).
+        macro_rules! start_current {
+            () => {{
+                state.generation += 1;
+                let generation = state.generation;
+                if let Some(core_path) = state.core_path.clone() {
+                    let _ = webview.load_html(&splash::splash_html());
+                    spawn_in_background(
+                        proxy.clone(),
+                        SpawnParams {
+                            generation,
+                            core_path,
+                            ide_version: state.ide_version.clone(),
+                            app_data_dir: app_data_dir_arg.clone(),
+                            port_timeout,
+                            profile: state.current.clone(),
+                            data_dir: state.data_dir.clone(),
+                        },
+                    );
+                } else {
+                    let _ = webview
+                        .load_html(&splash::provision_html(&state.tried_paths, &log_path_text));
+                }
+            }};
+        }
+
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
                 host_log!("jendela ditutup user; mematikan core");
-                if let Some(running) = &running {
-                    running.lock().unwrap().shutdown();
-                }
+                state.stop_core(&allowed);
                 *control_flow = ControlFlow::Exit;
             }
-            Event::UserEvent(UserEvent::Status(status)) => {
-                let _ = webview.evaluate_script(&splash::set_status_js(&status));
+            Event::UserEvent(UserEvent::Status(generation, status)) => {
+                if generation == state.generation {
+                    let _ = webview.evaluate_script(&splash::set_status_js(&status));
+                }
             }
-            Event::UserEvent(UserEvent::CoreReady(core_running, url)) => {
+            Event::UserEvent(UserEvent::Progress(generation, pct, status)) => {
+                if generation == state.generation {
+                    let _ = webview.evaluate_script(&splash::set_progress_js(pct, &status));
+                }
+            }
+            Event::UserEvent(UserEvent::CoreReady(generation, core_running, url)) => {
+                if generation != state.generation {
+                    // Spawn lama (user sudah ganti akun): matikan, jangan tampil.
+                    host_log!("core generasi lama siap; dimatikan (sudah ganti akun)");
+                    let mut stale = *core_running;
+                    stale.shutdown();
+                    return;
+                }
                 host_log!(
-                    "membuka UI core: {}://127.0.0.1:{}/ (csrf disembunyikan dari log)",
+                    "membuka UI core profil {}: {}://127.0.0.1:{}/ (csrf disembunyikan)",
+                    state.current.slug,
                     core_running.scheme.as_str(),
                     core_running.port
                 );
                 *allowed.lock().unwrap() = Some((core_running.scheme, core_running.port));
                 let shared = Arc::new(Mutex::new(*core_running));
-                // Monitor core: mati di tengah jalan -> halaman error
-                // inline, jangan tinggalkan UI menggantung.
                 {
-                    let proxy = monitor_proxy.clone();
+                    let monitor_proxy = proxy.clone();
                     let watch = Arc::clone(&shared);
                     std::thread::spawn(move || loop {
                         std::thread::sleep(Duration::from_secs(2));
@@ -438,51 +690,231 @@ fn main() {
                             matches!(guard.child.try_wait(), Ok(Some(_)))
                         };
                         if exited {
-                            let _ = proxy.send_event(UserEvent::CoreExited);
+                            let _ = monitor_proxy.send_event(UserEvent::CoreExited(generation));
                             break;
                         }
                     });
                 }
-                running = Some(shared);
+                state.running = Some(shared);
                 if let Err(e) = webview.load_url(&url) {
                     host_log!("gagal navigasi ke UI core: {e}");
                 }
             }
-            Event::UserEvent(UserEvent::CoreFailed(message)) => {
-                host_log!("core gagal: {message}");
-                let _ = webview.load_html(&splash::error_html(&message, &log_path_text));
+            Event::UserEvent(UserEvent::CoreFailed(generation, message)) => {
+                if generation == state.generation {
+                    host_log!("core gagal: {message}");
+                    state.running = None;
+                    let _ = webview.load_html(&splash::error_html(&message, &log_path_text));
+                }
             }
-            Event::UserEvent(UserEvent::CoreExited) => {
-                host_log!("core berhenti di tengah jalan");
-                running = None;
-                let _ = webview.load_html(&splash::error_html(
-                    "Core Antigravity berhenti di tengah jalan.\n\n\
-                     Cek log host dan log core di \
-                     %APPDATA%\\Antigravity\\logs\\language_server.log, \
-                     lalu coba lagi.",
-                    &log_path_text,
-                ));
+            Event::UserEvent(UserEvent::CoreExited(generation)) => {
+                if generation == state.generation && state.running.is_some() {
+                    host_log!("core berhenti di tengah jalan");
+                    state.running = None;
+                    *allowed.lock().unwrap() = None;
+                    let _ = webview.load_html(&splash::error_html(
+                        "Core Antigravity berhenti di tengah jalan.\n\n\
+                         Cek log host dan log core di \
+                         %APPDATA%\\Antigravity\\logs\\language_server.log, \
+                         lalu coba lagi.",
+                        &log_path_text,
+                    ));
+                }
             }
             Event::UserEvent(UserEvent::Retry) => {
-                host_log!("user menekan Coba lagi; spawn core ulang");
-                if let Some(old) = &running {
-                    old.lock().unwrap().shutdown();
+                host_log!("user menekan Coba lagi");
+                state.stop_core(&allowed);
+                // Core mungkin baru terinstall manual: cari lagi dulu.
+                if state.core_path.is_none() {
+                    if let Ok(path) = core::locate_core(core_override.as_deref()) {
+                        host_log!("core sekarang ditemukan: {}", path.display());
+                        state.core_path = Some(path);
+                        state.refresh_version(ide_version_override.as_deref());
+                    }
                 }
-                running = None;
-                *allowed.lock().unwrap() = None;
-                let _ = webview.load_html(&splash::splash_html());
-                spawn_in_background(
-                    retry_proxy.clone(),
-                    SpawnParams {
-                        core_path: spawn_params.core_path.clone(),
-                        ide_version: spawn_params.ide_version.clone(),
-                        csrf_token: spawn_params.csrf_token.clone(),
-                        app_data_dir: spawn_params.app_data_dir.clone(),
-                        port_timeout: spawn_params.port_timeout,
-                    },
-                );
+                start_current!();
+            }
+            Event::UserEvent(UserEvent::SwitchAccount) => {
+                host_log!("ganti akun diminta (Ctrl+Shift+A / tombol)");
+                state.stop_core(&allowed);
+                state.generation += 1;
+                let _ = webview.load_html(&splash::picker_html(
+                    &state.store.all_profiles(),
+                    &state.store.last_profile,
+                    None,
+                ));
+            }
+            Event::UserEvent(UserEvent::SelectProfile(slug)) => match state.store.find(&slug) {
+                Some(profile) => {
+                    host_log!("profil dipilih: {} [{}]", profile.name, profile.slug);
+                    state.stop_core(&allowed);
+                    state.current = profile;
+                    state.store.mark_used(&slug);
+                    state.save_store();
+                    start_current!();
+                }
+                None => {
+                    host_log!("profil tidak ditemukan: {slug}");
+                    let _ = webview.load_html(&splash::picker_html(
+                        &state.store.all_profiles(),
+                        &state.store.last_profile,
+                        Some(&format!("Profil \"{slug}\" tidak ditemukan.")),
+                    ));
+                }
+            },
+            Event::UserEvent(UserEvent::AddProfile(name)) => match state.store.add(&name) {
+                Ok(profile) => {
+                    host_log!("profil baru dibuat: {} [{}]", profile.name, profile.slug);
+                    if let Some(home) = profile::profile_home(&state.data_dir, &profile.slug) {
+                        let _ = std::fs::create_dir_all(&home);
+                    }
+                    state.save_store();
+                    state.stop_core(&allowed);
+                    state.current = profile;
+                    state.store.mark_used(&state.current.slug.clone());
+                    state.save_store();
+                    start_current!();
+                }
+                Err(message) => {
+                    host_log!("tambah profil gagal: {message}");
+                    let _ = webview.load_html(&splash::picker_html(
+                        &state.store.all_profiles(),
+                        &state.store.last_profile,
+                        Some(&message),
+                    ));
+                }
+            },
+            Event::UserEvent(UserEvent::DeleteProfile(slug)) => {
+                // Konfirmasi eksplisit sudah di UI (confirm dialog).
+                match state.store.remove(&slug) {
+                    Ok(removed) => {
+                        host_log!("menghapus profil {} [{}]", removed.name, removed.slug);
+                        state.save_store();
+                        match profile::delete_profile_dir(&state.data_dir, &slug) {
+                            Ok(()) => {
+                                let _ = webview.load_html(&splash::picker_html(
+                                    &state.store.all_profiles(),
+                                    &state.store.last_profile,
+                                    Some(&format!(
+                                        "Profil \"{}\" sudah dihapus beserta token+datanya.",
+                                        removed.name
+                                    )),
+                                ));
+                            }
+                            Err(message) => {
+                                host_log!("hapus folder profil gagal: {message}");
+                                let _ = webview.load_html(&splash::picker_html(
+                                    &state.store.all_profiles(),
+                                    &state.store.last_profile,
+                                    Some(&message),
+                                ));
+                            }
+                        }
+                    }
+                    Err(message) => {
+                        let _ = webview.load_html(&splash::picker_html(
+                            &state.store.all_profiles(),
+                            &state.store.last_profile,
+                            Some(&message),
+                        ));
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::ProvisionDownload) => {
+                if state.provisioning {
+                    host_log!("provision sudah berjalan; klik diabaikan");
+                    return;
+                }
+                state.provisioning = true;
+                state.generation += 1;
+                let generation = state.generation;
+                let provision_proxy = proxy.clone();
+                let data_dir = state.data_dir.clone();
+                host_log!("provision core dimulai atas klik user");
+                std::thread::spawn(move || {
+                    let status_proxy = provision_proxy.clone();
+                    let result = provision::provision_core(&data_dir, move |status| {
+                        // Status unduhan mengandung persen di ujung.
+                        if let Some(pct) = status
+                            .rsplit(' ')
+                            .next()
+                            .and_then(|t| t.strip_suffix('%'))
+                            .and_then(|n| n.parse::<f32>().ok())
+                        {
+                            let _ = status_proxy
+                                .send_event(UserEvent::Progress(generation, pct, status));
+                        } else {
+                            let _ = status_proxy.send_event(UserEvent::Status(generation, status));
+                        }
+                    });
+                    let _ =
+                        provision_proxy.send_event(UserEvent::ProvisionDone(generation, result));
+                });
+            }
+            Event::UserEvent(UserEvent::ProvisionDone(generation, result)) => {
+                state.provisioning = false;
+                if generation != state.generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        // Installer selesai; core bisa butuh sesaat muncul.
+                        let mut found = None;
+                        for _ in 0..30 {
+                            if let Ok(path) = core::locate_core(core_override.as_deref()) {
+                                found = Some(path);
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                        match found {
+                            Some(path) => {
+                                host_log!("core hasil provision ditemukan: {}", path.display());
+                                state.core_path = Some(path);
+                                state.version_warned = false;
+                                state.refresh_version(ide_version_override.as_deref());
+                                start_current!();
+                            }
+                            None => {
+                                let message = "Installer resmi selesai, tapi \
+                                    language_server.exe tetap tidak ditemukan.\n\n\
+                                    Coba buka Antigravity resmi sekali, atau \
+                                    arahkan manual dengan --core <path>, lalu \
+                                    tekan Coba lagi."
+                                    .to_string();
+                                let _ = webview
+                                    .load_html(&splash::error_html(&message, &log_path_text));
+                            }
+                        }
+                    }
+                    Err(message) => {
+                        host_log!("provision gagal: {message}");
+                        let _ = webview
+                            .load_html(&splash::provision_html(&state.tried_paths, &log_path_text));
+                        let _ = webview.evaluate_script(&splash::set_status_js(
+                            "Download/install gagal. Detail di log host; coba lagi.",
+                        ));
+                        win::message_box("AgyHost — download core gagal", &message);
+                    }
+                }
             }
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_codec_roundtrip() {
+        assert_eq!(percent_decode("Akun%20Kedua"), "Akun Kedua");
+        assert_eq!(percent_decode("a%2Fb"), "a/b");
+        assert_eq!(percent_encode("a b/c"), "a%20b%2Fc");
+        assert_eq!(
+            percent_decode(&percent_encode("Akun é / kedua")),
+            "Akun é / kedua"
+        );
+    }
 }

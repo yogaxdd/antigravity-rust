@@ -1,0 +1,461 @@
+//! Profil akun untuk fast switch (v0.2).
+//!
+//! - Profil default "Akun utama": perilaku lama persis — HOME/USERPROFILE
+//!   asli, `--app_data_dir antigravity`, login+data Antigravity resmi kebawa.
+//! - Profil tambahan: home sendiri di
+//!   `%LOCALAPPDATA%\AgyHost\profiles\<slug>\home`. Core di-spawn dengan
+//!   env HOME+USERPROFILE menunjuk ke sana, jadi state+token core
+//!   (`$HOME/.gemini/...`, termasuk `jetski-standalone-oauth-token`)
+//!   terisolasi per profil.
+//!
+//! Host TIDAK pernah membaca/menyalin/mencatat isi token. Yang disimpan
+//! host hanya metadata profil di `profiles.json` (nama, slug, waktu).
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_SLUG: &str = "default";
+pub const DEFAULT_NAME: &str = "Akun utama";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub slug: String,
+    pub name: String,
+    pub created_at: u64,
+    pub last_used_at: u64,
+}
+
+impl Profile {
+    pub fn is_default(&self) -> bool {
+        self.slug == DEFAULT_SLUG
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileStore {
+    /// Profil tambahan saja; default selalu implisit, tidak disimpan.
+    pub profiles: Vec<Profile>,
+    pub last_profile: String,
+}
+
+impl Default for ProfileStore {
+    fn default() -> Self {
+        Self {
+            profiles: Vec::new(),
+            last_profile: DEFAULT_SLUG.to_string(),
+        }
+    }
+}
+
+pub fn now_epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Nama tampil -> slug aman untuk path: huruf kecil ASCII, angka, `-`.
+/// Spasi/simbol jadi `-`, run `-` diringkas, ujung dipotong, maks 40 char.
+/// Hasil kosong / "default" / nama Windows terlarang = ditolak pemanggil.
+pub fn slugify(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = true; // sekaligus memotong dash di awal
+    for ch in name.trim().chars() {
+        let mapped = match ch {
+            'a'..='z' | '0'..='9' => Some(ch),
+            'A'..='Z' => Some(ch.to_ascii_lowercase()),
+            _ => None,
+        };
+        match mapped {
+            Some(c) => {
+                slug.push(c);
+                last_dash = false;
+            }
+            None => {
+                if !last_dash {
+                    slug.push('-');
+                    last_dash = true;
+                }
+            }
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    slug.trim_end_matches('-').to_string()
+}
+
+/// Slug valid = hasil slugify yang stabil, bukan default, bukan nama
+/// device Windows, dan tidak mengandung traversal apa pun.
+pub fn validate_slug(slug: &str) -> Result<(), String> {
+    if slug.is_empty() {
+        return Err("Nama profil tidak menghasilkan slug yang valid. Pakai huruf/angka.".into());
+    }
+    if slug == DEFAULT_SLUG {
+        return Err("Nama profil tidak boleh \"default\" (itu profil Akun utama).".into());
+    }
+    if slugify(slug) != slug {
+        return Err(format!("Slug profil tidak aman: {slug}"));
+    }
+    const RESERVED: [&str; 22] = [
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    if RESERVED.contains(&slug) {
+        return Err(format!("Nama profil \"{slug}\" terlarang di Windows."));
+    }
+    Ok(())
+}
+
+pub fn validate_display_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Nama profil kosong.".into());
+    }
+    if trimmed.chars().count() > 60 {
+        return Err("Nama profil kepanjangan (maks 60 karakter).".into());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Nama profil mengandung karakter kontrol.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Folder root profil tambahan: <data_dir>/profiles
+pub fn profiles_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("profiles")
+}
+
+/// Home profil tambahan: <data_dir>/profiles/<slug>/home.
+/// None untuk default (pakai home asli, jangan diubah).
+pub fn profile_home(data_dir: &Path, slug: &str) -> Option<PathBuf> {
+    if slug == DEFAULT_SLUG {
+        None
+    } else {
+        Some(profiles_root(data_dir).join(slug).join("home"))
+    }
+}
+
+/// Env home yang harus dipasang ke proses core.
+/// Default = kosong (warisi env asli persis seperti v0.1).
+/// Tambahan = HOME + USERPROFILE menunjuk home profil.
+pub fn home_env(data_dir: &Path, slug: &str) -> Vec<(&'static str, PathBuf)> {
+    match profile_home(data_dir, slug) {
+        None => Vec::new(),
+        Some(home) => vec![("HOME", home.clone()), ("USERPROFILE", home)],
+    }
+}
+
+pub fn store_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("profiles.json")
+}
+
+fn json_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn store_to_json(store: &ProfileStore) -> String {
+    let mut out = String::from("{\n  \"last_profile\": \"");
+    out.push_str(&json_escape(&store.last_profile));
+    out.push_str("\",\n  \"profiles\": [");
+    for (i, p) in store.profiles.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "\n    {{\"slug\": \"{}\", \"name\": \"{}\", \"created_at\": {}, \"last_used_at\": {}}}",
+            json_escape(&p.slug),
+            json_escape(&p.name),
+            p.created_at,
+            p.last_used_at
+        ));
+    }
+    if !store.profiles.is_empty() {
+        out.push_str("\n  ");
+    }
+    out.push_str("]\n}\n");
+    out
+}
+
+/// Parser kecil khusus format yang kita tulis sendiri (tanpa crate JSON).
+/// Toleran terhadap spasi/urutan field; field asing diabaikan. Entri
+/// dengan slug tidak valid dibuang, bukan membuat host gagal start.
+pub fn store_from_json(raw: &str) -> ProfileStore {
+    let mut store = ProfileStore::default();
+    if let Some(last) = extract_string_field(raw, "last_profile") {
+        if last == DEFAULT_SLUG || validate_slug(&last).is_ok() {
+            store.last_profile = last;
+        }
+    }
+    // Setiap objek profil dikenali dari field "slug"-nya; field lain
+    // dibaca dari potongan teks sampai objek berikutnya.
+    let mut search_from = 0usize;
+    while let Some(rel) = raw[search_from..].find("\"slug\"") {
+        let start = search_from + rel;
+        let next = raw[start + 6..]
+            .find("\"slug\"")
+            .map(|n| start + 6 + n)
+            .unwrap_or(raw.len());
+        let chunk = &raw[start..next];
+        search_from = next;
+        let Some(slug) = extract_string_field(chunk, "slug") else {
+            continue;
+        };
+        if validate_slug(&slug).is_err() {
+            continue;
+        }
+        if store.profiles.iter().any(|p| p.slug == slug) {
+            continue;
+        }
+        let name = extract_string_field(chunk, "name")
+            .and_then(|n| validate_display_name(&n).ok())
+            .unwrap_or_else(|| slug.clone());
+        store.profiles.push(Profile {
+            slug,
+            name,
+            created_at: extract_u64_field(chunk, "created_at").unwrap_or(0),
+            last_used_at: extract_u64_field(chunk, "last_used_at").unwrap_or(0),
+        });
+    }
+    // last_profile menunjuk profil yang sudah tidak ada -> balik default.
+    if store.last_profile != DEFAULT_SLUG
+        && !store.profiles.iter().any(|p| p.slug == store.last_profile)
+    {
+        store.last_profile = DEFAULT_SLUG.to_string();
+    }
+    store
+}
+
+fn extract_string_field(raw: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{field}\"");
+    let start = raw.find(&needle)? + needle.len();
+    let rest = raw[start..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000c}'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    let code = u32::from_str_radix(&hex, 16).ok()?;
+                    out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                }
+                _ => return None,
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn extract_u64_field(raw: &str, field: &str) -> Option<u64> {
+    let needle = format!("\"{field}\"");
+    let start = raw.find(&needle)? + needle.len();
+    let rest = raw[start..].trim_start().strip_prefix(':')?.trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+pub fn load_store(data_dir: &Path) -> ProfileStore {
+    match std::fs::read_to_string(store_path(data_dir)) {
+        Ok(raw) => store_from_json(&raw),
+        Err(_) => ProfileStore::default(),
+    }
+}
+
+pub fn save_store(data_dir: &Path, store: &ProfileStore) -> Result<(), String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("Gagal membuat folder data AgyHost: {e}"))?;
+    let path = store_path(data_dir);
+    let tmp = data_dir.join("profiles.json.tmp");
+    std::fs::write(&tmp, store_to_json(store))
+        .map_err(|e| format!("Gagal menulis {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Gagal menyimpan {}: {e}", path.display()))?;
+    Ok(())
+}
+
+impl ProfileStore {
+    /// Daftar tampil: default selalu pertama, lalu tambahan urut nama.
+    pub fn all_profiles(&self) -> Vec<Profile> {
+        let mut all = vec![Profile {
+            slug: DEFAULT_SLUG.to_string(),
+            name: DEFAULT_NAME.to_string(),
+            created_at: 0,
+            last_used_at: 0,
+        }];
+        let mut extra = self.profiles.clone();
+        extra.sort_by_key(|a| a.name.to_lowercase());
+        all.extend(extra);
+        all
+    }
+
+    pub fn find(&self, slug: &str) -> Option<Profile> {
+        self.all_profiles().into_iter().find(|p| p.slug == slug)
+    }
+
+    pub fn add(&mut self, display_name: &str) -> Result<Profile, String> {
+        let name = validate_display_name(display_name)?;
+        let slug = slugify(&name);
+        validate_slug(&slug)?;
+        if self.profiles.iter().any(|p| p.slug == slug) {
+            return Err(format!(
+                "Profil dengan nama mirip \"{name}\" sudah ada (slug {slug}). Pakai nama lain."
+            ));
+        }
+        let now = now_epoch();
+        let profile = Profile {
+            slug,
+            name,
+            created_at: now,
+            last_used_at: 0,
+        };
+        self.profiles.push(profile.clone());
+        Ok(profile)
+    }
+
+    pub fn mark_used(&mut self, slug: &str) {
+        self.last_profile = slug.to_string();
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.slug == slug) {
+            p.last_used_at = now_epoch();
+        }
+    }
+
+    pub fn remove(&mut self, slug: &str) -> Result<Profile, String> {
+        if slug == DEFAULT_SLUG {
+            return Err("Profil Akun utama tidak bisa dihapus.".into());
+        }
+        validate_slug(slug)?;
+        let pos = self
+            .profiles
+            .iter()
+            .position(|p| p.slug == slug)
+            .ok_or_else(|| format!("Profil {slug} tidak ditemukan."))?;
+        let removed = self.profiles.remove(pos);
+        if self.last_profile == slug {
+            self.last_profile = DEFAULT_SLUG.to_string();
+        }
+        Ok(removed)
+    }
+}
+
+/// Hapus folder profil tambahan. Pengaman keras: slug harus valid dan
+/// target harus persis <data_dir>/profiles/<slug> — tidak pernah di luar.
+pub fn delete_profile_dir(data_dir: &Path, slug: &str) -> Result<(), String> {
+    validate_slug(slug)?;
+    let root = profiles_root(data_dir);
+    let target = root.join(slug);
+    if target.parent() != Some(root.as_path()) {
+        return Err(format!(
+            "Path profil tidak aman, penghapusan ditolak: {}",
+            target.display()
+        ));
+    }
+    if target.exists() {
+        std::fs::remove_dir_all(&target).map_err(|e| {
+            format!(
+                "Gagal menghapus folder profil {}: {e}\n\
+                 Pastikan tidak ada proses yang memakai folder itu.",
+                target.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugify_names() {
+        assert_eq!(slugify("Akun Kedua"), "akun-kedua");
+        assert_eq!(slugify("  Yoga (sekolah)!! "), "yoga-sekolah");
+        assert_eq!(slugify("../../etc/passwd"), "etc-passwd");
+        assert_eq!(slugify("a--b__c"), "a-b-c");
+        assert_eq!(slugify("!!!"), "");
+        assert!(slugify(&"x".repeat(100)).len() <= 40);
+    }
+
+    #[test]
+    fn validate_slugs() {
+        assert!(validate_slug("akun-kedua").is_ok());
+        assert!(validate_slug("default").is_err());
+        assert!(validate_slug("").is_err());
+        assert!(validate_slug("../evil").is_err());
+        assert!(validate_slug("a/b").is_err());
+        assert!(validate_slug("con").is_err());
+        assert!(validate_slug("Akun").is_err());
+    }
+
+    #[test]
+    fn store_json_roundtrip() {
+        let mut store = ProfileStore::default();
+        let p = store.add("Akun \"Kedua\" \\ sekolah").unwrap();
+        store.mark_used(&p.slug);
+        let json = store_to_json(&store);
+        let back = store_from_json(&json);
+        assert_eq!(back, store);
+        assert_eq!(back.last_profile, p.slug);
+    }
+
+    #[test]
+    fn store_from_json_tolerates_garbage() {
+        assert_eq!(store_from_json("bukan json"), ProfileStore::default());
+        let raw = r#"{"last_profile":"hilang","profiles":[
+            {"slug":"../evil","name":"Evil"},
+            {"slug":"ok-1","name":"OK","created_at":123,"last_used_at":456}
+        ]}"#;
+        let store = store_from_json(raw);
+        assert_eq!(store.profiles.len(), 1);
+        assert_eq!(store.profiles[0].created_at, 123);
+        assert_eq!(store.last_profile, DEFAULT_SLUG);
+    }
+
+    #[test]
+    fn home_env_default_vs_extra() {
+        let data = Path::new(r"C:\Users\Yoga\AppData\Local\AgyHost");
+        assert!(home_env(data, DEFAULT_SLUG).is_empty());
+        assert!(profile_home(data, DEFAULT_SLUG).is_none());
+        let env = home_env(data, "akun-kedua");
+        assert_eq!(env.len(), 2);
+        assert_eq!(env[0].0, "HOME");
+        assert_eq!(env[1].0, "USERPROFILE");
+        assert!(env[0].1.ends_with(Path::new("profiles/akun-kedua/home")));
+        assert_eq!(env[0].1, env[1].1);
+    }
+
+    #[test]
+    fn add_remove_rules() {
+        let mut store = ProfileStore::default();
+        assert!(store.add("default").is_err());
+        assert!(store.add("   ").is_err());
+        let p = store.add("Akun Kedua").unwrap();
+        assert!(store.add("akun kedua").is_err()); // slug sama
+        assert!(store.remove(DEFAULT_SLUG).is_err());
+        assert_eq!(store.remove(&p.slug).unwrap().slug, p.slug);
+        assert!(store.remove(&p.slug).is_err());
+    }
+}

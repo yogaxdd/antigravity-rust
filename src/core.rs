@@ -22,6 +22,11 @@ pub struct CoreConfig {
     pub ide_version: String,
     pub csrf_token: String,
     pub app_data_dir: String,
+    /// Slug profil aktif (untuk log; default = perilaku lama persis).
+    pub profile_slug: String,
+    /// Env home profil tambahan (HOME+USERPROFILE). Kosong untuk
+    /// profil default: core mewarisi env asli, login+data resmi kebawa.
+    pub home_env: Vec<(&'static str, PathBuf)>,
 }
 
 /// Skema yang benar-benar dilayani core di port loopback-nya.
@@ -383,11 +388,18 @@ pub fn spawn_core(config: &CoreConfig, port_timeout: Duration) -> Result<Running
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
+    for (key, value) in &config.home_env {
+        // Home profil tambahan dibuat host; isinya (state+token) murni
+        // urusan core, host tidak membaca/menyalin token apa pun.
+        let _ = std::fs::create_dir_all(value);
+        command.env(key, value);
+    }
     host_log!(
-        "spawn core: {} (ide_version={}, app_data_dir={})",
+        "spawn core: {} (ide_version={}, app_data_dir={}, profil={})",
         config.core_path.display(),
         config.ide_version,
-        config.app_data_dir
+        config.app_data_dir,
+        config.profile_slug
     );
 
     let mut child = command.spawn().map_err(|e| {

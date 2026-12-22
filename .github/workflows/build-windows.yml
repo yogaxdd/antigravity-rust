@@ -1,9 +1,10 @@
 name: Build Windows Portable (AgyHost)
 
-# Output: AgyHost-windows-portable.zip berisi AgyHost.exe + README.
+# Output: full pack AgyHost-windows-portable.zip berisi AgyHost.exe + README + CHANGELOG.
 # Portable, bukan installer. Core Antigravity TIDAK ikut dibundel —
-# AgyHost memakai language_server.exe dari instalasi resmi user.
-# Syarat jalan: Windows 11 (WebView2 bawaan) + Antigravity resmi terinstall.
+# first-run AgyHost mengunduh installer resmi langsung dari Google
+# (verifikasi Authenticode) bila core belum ada.
+# Syarat jalan: Windows 11 (WebView2 bawaan).
 
 on:
   push:
@@ -40,6 +41,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path portable | Out-Null
           Copy-Item target/release/AgyHost.exe portable/AgyHost.exe
           Copy-Item README.md portable/README.txt
+          Copy-Item CHANGELOG.md portable/CHANGELOG.txt
           Compress-Archive -Path portable/* -DestinationPath AgyHost-windows-portable.zip -Force
           Get-ChildItem AgyHost-windows-portable.zip | Format-List Name, Length
 

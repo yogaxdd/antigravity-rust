@@ -191,3 +191,17 @@ pub fn message_box(title: &str, message: &str) {
 pub fn message_box(title: &str, message: &str) {
     eprintln!("[{title}] {message}");
 }
+
+/// Tempel ke konsol parent (terminal yang menjalankan exe) supaya
+/// output CLI seperti --list-profiles/--help terlihat meski binary GUI.
+/// Gagal (dijalankan dari Explorer) = diam saja.
+#[cfg(windows)]
+pub fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn attach_parent_console() {}
