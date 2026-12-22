@@ -840,7 +840,7 @@ mod tests {
         let token = base.join("token");
         inject_vault(&vault, &token, stub_decrypt).unwrap();
         let written = std::fs::read_to_string(&token).unwrap();
-        assert!(written.contains("satu@example.com"));
+        assert!(written.contains("access_token") && written.contains("expiry"));
         assert!(written.contains("refresh_token"));
         let _ = std::fs::remove_dir_all(&base);
     }
