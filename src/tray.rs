@@ -24,6 +24,7 @@ pub enum TrayAction {
     OpenHostLog,
     OpenDevTools,
     ToggleCloseToTray,
+    ToggleIntegratedTitlebar,
     Quit,
 }
 
@@ -31,6 +32,7 @@ type Callback = Box<dyn Fn(TrayAction) + Send + Sync>;
 
 static CALLBACK: OnceLock<Mutex<Option<Callback>>> = OnceLock::new();
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
+static INTEGRATED_TITLEBAR: AtomicBool = AtomicBool::new(true);
 
 fn emit(action: TrayAction) {
     if let Some(slot) = CALLBACK.get() {
@@ -52,6 +54,15 @@ pub fn close_to_tray() -> bool {
     CLOSE_TO_TRAY.load(Ordering::Relaxed)
 }
 
+/// Perbarui centang menu "Title bar terpadu" (berlaku sesudah restart).
+pub fn set_integrated_titlebar(enabled: bool) {
+    INTEGRATED_TITLEBAR.store(enabled, Ordering::Relaxed);
+}
+
+pub fn integrated_titlebar() -> bool {
+    INTEGRATED_TITLEBAR.load(Ordering::Relaxed)
+}
+
 #[cfg(windows)]
 pub struct Tray {
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -70,8 +81,10 @@ pub struct Tray;
 pub fn install(
     callback: impl Fn(TrayAction) + Send + Sync + 'static,
     close_to_tray: bool,
+    integrated_titlebar: bool,
 ) -> Option<Tray> {
     set_close_to_tray(close_to_tray);
+    set_integrated_titlebar(integrated_titlebar);
     let slot = CALLBACK.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = slot.lock() {
         *guard = Some(Box::new(callback));
@@ -96,7 +109,7 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use super::{close_to_tray, emit, Tray, TrayAction};
+    use super::{close_to_tray, emit, integrated_titlebar, Tray, TrayAction};
     use crate::host_log;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -123,6 +136,7 @@ mod imp {
     const ID_QUIT: usize = 1007;
     const ID_HOST_LOG: usize = 1008;
     const ID_DEVTOOLS: usize = 1009;
+    const ID_TOGGLE_TITLEBAR: usize = 1010;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -163,7 +177,7 @@ mod imp {
         if menu.is_null() {
             return;
         }
-        let items: [(usize, &str, bool); 9] = [
+        let items: [(usize, &str, bool); 10] = [
             (ID_SHOW, "Buka Antigravity", false),
             (ID_SWITCH, "Ganti akun", false),
             (ID_PROFILE_DATA, "Buka folder data profil", false),
@@ -172,6 +186,11 @@ mod imp {
             (ID_HOST_LOG, "Buka log host", false),
             (ID_DEVTOOLS, "DevTools", false),
             (ID_TOGGLE_CLOSE, "Tutup ke tray", close_to_tray()),
+            (
+                ID_TOGGLE_TITLEBAR,
+                "Title bar terpadu",
+                integrated_titlebar(),
+            ),
             (ID_QUIT, "Keluar", false),
         ];
         for (index, (id, label, checked)) in items.iter().enumerate() {
@@ -230,6 +249,7 @@ mod imp {
                     ID_HOST_LOG => Some(TrayAction::OpenHostLog),
                     ID_DEVTOOLS => Some(TrayAction::OpenDevTools),
                     ID_TOGGLE_CLOSE => Some(TrayAction::ToggleCloseToTray),
+                    ID_TOGGLE_TITLEBAR => Some(TrayAction::ToggleIntegratedTitlebar),
                     ID_QUIT => Some(TrayAction::Quit),
                     _ => None,
                 };

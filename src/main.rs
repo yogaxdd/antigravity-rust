@@ -84,6 +84,7 @@ struct Args {
     list_profiles: bool,
     check_update: bool,
     install_cli: bool,
+    native_titlebar: bool,
 }
 
 const HELP: &str = concat!(
@@ -99,7 +100,9 @@ Opsi:\n\
 \x20 --list-profiles        cetak daftar profil lalu keluar\n\
 \x20 --check-update         cek versi terbaru di GitHub Releases lalu keluar\n\
 \x20 --install-cli          pasang perintah `antigravity` + `agyhost` ke PATH user\n\
-\x20 --devtools             aktifkan devtools WebView2\n\n\
+\x20 --devtools             aktifkan devtools WebView2\n\
+\x20 --native-titlebar      title bar Windows bawaan (default: terpadu\n\
+\x20                        frameless sebaris menu bar UI)\n\n\
 Fast switch account: Ctrl+Shift+A di UI, atau pemilih profil saat start\n\
 bila ada lebih dari satu profil. ZIP ini tidak berisi language_server;\n\
 bila core belum ada, first-run menawarkan unduh installer resmi dari\n\
@@ -126,6 +129,7 @@ fn parse_args_from(raw: impl Iterator<Item = String>) -> Result<Args, String> {
         list_profiles: false,
         check_update: false,
         install_cli: false,
+        native_titlebar: false,
     };
     let mut iter = raw;
     while let Some(arg) = iter.next() {
@@ -163,6 +167,7 @@ fn parse_args_from(raw: impl Iterator<Item = String>) -> Result<Args, String> {
             "--check-update" => args.check_update = true,
             "--install-cli" => args.install_cli = true,
             "--devtools" => args.devtools = true,
+            "--native-titlebar" => args.native_titlebar = true,
             "--help" | "-h" => return Err(HELP.to_string()),
             other => {
                 return Err(format!(
@@ -183,15 +188,25 @@ fn host_data_dir() -> PathBuf {
     std::env::temp_dir().join("AgyHost")
 }
 
-/// Settings host sederhana di %LOCALAPPDATA%\AgyHost\settings.json.
-/// Saat ini cuma close_to_tray (default true sesuai permintaan tray).
-fn load_close_to_tray(data_dir: &std::path::Path) -> bool {
-    let raw = std::fs::read_to_string(data_dir.join("settings.json")).unwrap_or_default();
-    parse_close_to_tray(&raw)
+/// Settings host sederhana di %LOCALAPPDATA%\AgyHost\settings.json:
+/// close_to_tray + integrated_titlebar, dua-duanya default true.
+#[derive(Clone, Copy)]
+struct HostSettings {
+    close_to_tray: bool,
+    integrated_titlebar: bool,
 }
 
-fn parse_close_to_tray(raw: &str) -> bool {
-    let Some(pos) = raw.find("\"close_to_tray\"") else {
+fn load_settings(data_dir: &std::path::Path) -> HostSettings {
+    let raw = std::fs::read_to_string(data_dir.join("settings.json")).unwrap_or_default();
+    HostSettings {
+        close_to_tray: parse_bool_setting(&raw, "close_to_tray"),
+        integrated_titlebar: parse_bool_setting(&raw, "integrated_titlebar"),
+    }
+}
+
+fn parse_bool_setting(raw: &str, key: &str) -> bool {
+    let needle = format!("\"{key}\"");
+    let Some(pos) = raw.find(&needle) else {
         return true;
     };
     let rest = raw[pos..].trim_start_matches(|c: char| c != ':');
@@ -199,9 +214,12 @@ fn parse_close_to_tray(raw: &str) -> bool {
     !rest.starts_with("false")
 }
 
-fn save_close_to_tray(data_dir: &std::path::Path, enabled: bool) {
+fn save_settings(data_dir: &std::path::Path, settings: HostSettings) {
     let _ = std::fs::create_dir_all(data_dir);
-    let body = format!("{{\"close_to_tray\": {enabled}}}\n");
+    let body = format!(
+        "{{\"close_to_tray\": {}, \"integrated_titlebar\": {}}}\n",
+        settings.close_to_tray, settings.integrated_titlebar
+    );
     if let Err(e) = std::fs::write(data_dir.join("settings.json"), body) {
         host_log!("PERINGATAN: gagal menyimpan settings.json: {e}");
     }
@@ -394,6 +412,7 @@ struct HostState {
     update_dismissed: bool,
     updating: bool,
     close_to_tray: bool,
+    integrated_titlebar: bool,
 }
 
 impl HostState {
@@ -578,7 +597,8 @@ fn main() {
         pending_update: None,
         update_dismissed: false,
         updating: false,
-        close_to_tray: load_close_to_tray(&data_dir),
+        close_to_tray: load_settings(&data_dir).close_to_tray,
+        integrated_titlebar: !args.native_titlebar && load_settings(&data_dir).integrated_titlebar,
     };
     state.refresh_version(args.ide_version_override.as_deref());
 
@@ -588,11 +608,22 @@ fn main() {
         .with_title("Antigravity")
         .with_inner_size(tao::dpi::LogicalSize::new(1400.0, 900.0))
         .with_window_icon(window_icon())
+        // Terpadu: frameless, menu bar UI core jadi baris teratas.
+        .with_decorations(!state.integrated_titlebar)
         .build(&event_loop)
     {
         Ok(window) => window,
         Err(e) => fatal(&format!("Gagal membuat jendela: {e}")),
     };
+
+    if state.integrated_titlebar {
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            win::install_frameless(window.hwnd());
+        }
+        host_log!("title bar terpadu aktif (frameless, tombol overlay sebaris menu)");
+    }
 
     let home_dir = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
@@ -603,6 +634,7 @@ fn main() {
         home_dir: home_dir.clone(),
         tmp_dir: std::env::temp_dir().to_string_lossy().into_owned(),
         app_data_dir: format!("{home_dir}\\.gemini\\{}", args.app_data_dir),
+        integrated_titlebar: state.integrated_titlebar,
     });
 
     let log_path_text = log_path.to_string_lossy().into_owned();
@@ -753,6 +785,7 @@ fn main() {
             let _ = tray_proxy.send_event(UserEvent::Tray(action));
         },
         state.close_to_tray,
+        state.integrated_titlebar,
     );
     if tray_icon.is_none() {
         host_log!("tray tidak tersedia; tutup jendela = keluar seperti biasa");
@@ -848,6 +881,15 @@ fn main() {
                     drop(tray_icon.take());
                     *control_flow = ControlFlow::Exit;
                 }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => {
+                let _ = webview.evaluate_script(&format!(
+                    "window.__agySetMaximized && window.__agySetMaximized({})",
+                    window.is_maximized()
+                ));
             }
             Event::UserEvent(UserEvent::Status(generation, status)) => {
                 if generation == state.generation {
@@ -1218,6 +1260,33 @@ fn main() {
                 // electronNative window controls dari UI core.
                 host_log!("window control dari UI: {action}");
                 match action.as_str() {
+                    "drag" => {
+                        let _ = window.drag_window();
+                    }
+                    "toggleMaximize" => {
+                        window.set_maximized(!window.is_maximized());
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__agySetMaximized && window.__agySetMaximized({})",
+                            window.is_maximized()
+                        ));
+                    }
+                    _ if action.starts_with("resize:") => {
+                        use tao::window::ResizeDirection;
+                        let direction = match &action["resize:".len()..] {
+                            "north" => Some(ResizeDirection::North),
+                            "south" => Some(ResizeDirection::South),
+                            "east" => Some(ResizeDirection::East),
+                            "west" => Some(ResizeDirection::West),
+                            "northeast" => Some(ResizeDirection::NorthEast),
+                            "northwest" => Some(ResizeDirection::NorthWest),
+                            "southeast" => Some(ResizeDirection::SouthEast),
+                            "southwest" => Some(ResizeDirection::SouthWest),
+                            _ => None,
+                        };
+                        if let Some(direction) = direction {
+                            let _ = window.drag_resize_window(direction);
+                        }
+                    }
                     "minimize" => window.set_minimized(true),
                     "maximize" => window.set_maximized(true),
                     "unmaximize" => window.set_maximized(false),
@@ -1324,10 +1393,39 @@ fn main() {
                 tray::TrayAction::ToggleCloseToTray => {
                     state.close_to_tray = !state.close_to_tray;
                     tray::set_close_to_tray(state.close_to_tray);
-                    save_close_to_tray(&state.data_dir, state.close_to_tray);
+                    save_settings(
+                        &state.data_dir,
+                        HostSettings {
+                            close_to_tray: state.close_to_tray,
+                            integrated_titlebar: state.integrated_titlebar,
+                        },
+                    );
                     host_log!(
                         "tutup ke tray: {}",
                         if state.close_to_tray { "ON" } else { "OFF" }
+                    );
+                }
+                tray::TrayAction::ToggleIntegratedTitlebar => {
+                    state.integrated_titlebar = !state.integrated_titlebar;
+                    tray::set_integrated_titlebar(state.integrated_titlebar);
+                    save_settings(
+                        &state.data_dir,
+                        HostSettings {
+                            close_to_tray: state.close_to_tray,
+                            integrated_titlebar: state.integrated_titlebar,
+                        },
+                    );
+                    host_log!(
+                        "title bar terpadu: {} (berlaku sesudah restart)",
+                        if state.integrated_titlebar { "ON" } else { "OFF" }
+                    );
+                    win::message_box_info(
+                        "AgyHost — title bar",
+                        if state.integrated_titlebar {
+                            "Title bar terpadu diaktifkan.\n\nRestart AgyHost untuk menerapkannya."
+                        } else {
+                            "Title bar Windows bawaan diaktifkan.\n\nRestart AgyHost untuk menerapkannya."
+                        },
                     );
                 }
                 tray::TrayAction::Quit => {
@@ -1362,12 +1460,26 @@ mod tests {
     }
 
     #[test]
-    fn close_to_tray_setting_parse() {
-        assert!(parse_close_to_tray(""));
-        assert!(parse_close_to_tray("{\"close_to_tray\": true}"));
-        assert!(!parse_close_to_tray("{\"close_to_tray\": false}"));
-        assert!(!parse_close_to_tray("{ \"close_to_tray\":false }"));
-        assert!(parse_close_to_tray("{\"lain\": false}"));
+    fn settings_parse_defaults_true() {
+        assert!(parse_bool_setting("", "close_to_tray"));
+        assert!(parse_bool_setting(
+            "{\"close_to_tray\": true}",
+            "close_to_tray"
+        ));
+        assert!(!parse_bool_setting(
+            "{\"close_to_tray\": false}",
+            "close_to_tray"
+        ));
+        assert!(!parse_bool_setting(
+            "{ \"integrated_titlebar\":false }",
+            "integrated_titlebar"
+        ));
+        assert!(parse_bool_setting(
+            "{\"close_to_tray\": false}",
+            "integrated_titlebar"
+        ));
+        let args = parse_args_from(["--native-titlebar".to_string()].into_iter()).unwrap();
+        assert!(args.native_titlebar);
     }
 
     #[test]

@@ -19,6 +19,9 @@ pub struct ShimConfig {
     pub home_dir: String,
     pub tmp_dir: String,
     pub app_data_dir: String,
+    /// true = jendela frameless + tombol jendela overlay sebaris menu
+    /// UI core (v0.2.6); false = title bar Windows bawaan, tanpa overlay.
+    pub integrated_titlebar: bool,
 }
 
 fn json_escape(raw: &str) -> String {
@@ -337,6 +340,141 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }})
   }});
 
+  // ---- Titlebar terpadu (v0.2.6) ----
+  // Jendela frameless: menu bar UI core jadi baris teratas, tombol
+  // minimize/maximize/close overlay di kanan atas sebaris menu.
+  // Drag hanya dari area KOSONG baris atas (target tanpa teks
+  // langsung dan bukan elemen interaktif), jadi klik menu UI tidak
+  // pernah ketelan drag. Resize dari tepi 6px via ipc host.
+  var __agyIntegratedTitlebar = {integrated};
+  var __agyMaximized = false;
+  var __agyMaximizedCallbacks = [];
+  var __agyMaxBtn = null;
+  function __agyMaxIcon() {{
+    return __agyMaximized
+      ? '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 0.5h7v7M0.5 2.5h7v7h-7z" fill="none" stroke="currentColor"/></svg>'
+      : '<svg width="10" height="10" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg>';
+  }}
+  window.__agySetMaximized = function (value) {{
+    __agyMaximized = !!value;
+    if (__agyMaxBtn) {{
+      __agyMaxBtn.innerHTML = __agyMaxIcon();
+      __agyMaxBtn.title = __agyMaximized ? "Pulihkan" : "Maksimalkan";
+    }}
+    __agyMaximizedCallbacks.slice().forEach(function (cb) {{
+      try {{ cb(__agyMaximized); }} catch (e) {{ /* abaikan */ }}
+    }});
+  }};
+  function __agyTitlebarInstall() {{
+    if (!__agyIntegratedTitlebar || !document.body ||
+        document.getElementById("agyhost-titlebar")) {{ return; }}
+    var bar = document.createElement("div");
+    bar.id = "agyhost-titlebar";
+    bar.style.cssText = "position:fixed;top:0;right:0;z-index:2147483646;" +
+      "display:flex;pointer-events:none;font-family:'Segoe UI',sans-serif";
+    function makeBtn(id, title, svg, action, danger) {{
+      var btn = document.createElement("button");
+      btn.id = id;
+      btn.title = title;
+      btn.innerHTML = svg;
+      btn.style.cssText = "width:46px;height:32px;border:0;background:transparent;" +
+        "color:#e8eaed;cursor:pointer;pointer-events:auto;display:flex;" +
+        "align-items:center;justify-content:center;padding:0";
+      btn.addEventListener("mouseenter", function () {{
+        btn.style.background = danger ? "#e81123" : "rgba(255,255,255,.14)";
+        if (danger) {{ btn.style.color = "#fff"; }}
+      }});
+      btn.addEventListener("mouseleave", function () {{
+        btn.style.background = "transparent"; btn.style.color = "#e8eaed";
+      }});
+      btn.addEventListener("click", function () {{ ipc("window:" + action); }});
+      btn.addEventListener("mousedown", function (event) {{ event.stopPropagation(); }});
+      bar.appendChild(btn);
+      return btn;
+    }}
+    makeBtn("agyhost-win-min", "Minimalkan",
+      '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor"/></svg>',
+      "minimize", false);
+    __agyMaxBtn = makeBtn("agyhost-win-max",
+      __agyMaximized ? "Pulihkan" : "Maksimalkan", __agyMaxIcon(),
+      "toggleMaximize", false);
+    makeBtn("agyhost-win-close", "Tutup",
+      '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg>',
+      "close", true);
+    document.body.appendChild(bar);
+  }}
+  function __agyResizeDir(event) {{
+    if (__agyMaximized) {{ return null; }}
+    var edge = 6;
+    var w = window.innerWidth, h = window.innerHeight;
+    var left = event.clientX <= edge, right = event.clientX >= w - edge;
+    var top = event.clientY <= edge, bottom = event.clientY >= h - edge;
+    if (top && left) {{ return "northwest"; }}
+    if (top && right) {{ return "northeast"; }}
+    if (bottom && left) {{ return "southwest"; }}
+    if (bottom && right) {{ return "southeast"; }}
+    if (left) {{ return "west"; }}
+    if (right) {{ return "east"; }}
+    if (top) {{ return "north"; }}
+    if (bottom) {{ return "south"; }}
+    return null;
+  }}
+  function __agyIsDragArea(event) {{
+    // Baris atas 36px, di luar tombol overlay kanan (138px).
+    if (event.clientY > 36 || event.clientX >= window.innerWidth - 140) {{
+      return false;
+    }}
+    var target = event.target;
+    if (!target || target === document.body) {{ return true; }}
+    if (target.closest && target.closest(
+        "button,a,input,select,textarea,[role='button'],[role='menuitem']," +
+        "[contenteditable='true'],#agyhost-titlebar,#agyhost-devlog-btn," +
+        "#agyhost-devlog-panel")) {{ return false; }}
+    // Elemen menu punya teks langsung; area kosong menu bar tidak.
+    for (var i = 0; i < target.childNodes.length; i++) {{
+      var node = target.childNodes[i];
+      if (node.nodeType === 3 && node.textContent.trim()) {{ return false; }}
+    }}
+    if (target.tagName === "svg" || target.tagName === "path" ||
+        target.tagName === "IMG") {{ return false; }}
+    return true;
+  }}
+  if (__agyIntegratedTitlebar) {{
+    if (document.readyState === "loading") {{
+      document.addEventListener("DOMContentLoaded", __agyTitlebarInstall);
+    }} else {{ __agyTitlebarInstall(); }}
+    document.addEventListener("mousedown", function (event) {{
+      if (event.button !== 0) {{ return; }}
+      __agyTitlebarInstall();
+      var dir = __agyResizeDir(event);
+      if (dir) {{
+        event.preventDefault();
+        ipc("window:resize:" + dir);
+        return;
+      }}
+      if (__agyIsDragArea(event)) {{
+        event.preventDefault();
+        ipc("window:drag");
+      }}
+    }}, true);
+    document.addEventListener("dblclick", function (event) {{
+      if (__agyIsDragArea(event)) {{
+        event.preventDefault();
+        ipc("window:toggleMaximize");
+      }}
+    }}, true);
+    document.addEventListener("mousemove", function (event) {{
+      if (event.buttons) {{ return; }}
+      var dir = __agyResizeDir(event);
+      var cursor = "";
+      if (dir === "north" || dir === "south") {{ cursor = "ns-resize"; }}
+      else if (dir === "east" || dir === "west") {{ cursor = "ew-resize"; }}
+      else if (dir === "northwest" || dir === "southeast") {{ cursor = "nwse-resize"; }}
+      else if (dir === "northeast" || dir === "southwest") {{ cursor = "nesw-resize"; }}
+      document.documentElement.style.cursor = cursor;
+    }}, true);
+  }}
+
   // ---- Bridge bentuk resmi preload Electron (REA Antigravity 2.40) ----
   // Bukti devtools LOQ v0.2.3: UI crash karena bridge shim lama salah
   // bentuk ("this.bridge.getItems is not a function",
@@ -491,8 +629,14 @@ pub fn build_shim(config: &ShimConfig) -> String {
     minimize: __agyWindowControl("minimize"),
     maximize: __agyWindowControl("maximize"),
     unmaximize: __agyWindowControl("unmaximize"),
-    isMaximized: function () {{ return Promise.resolve(false); }},
-    onMaximizedChange: __agySubscribe("electronNative.onMaximizedChange"),
+    isMaximized: function () {{ return Promise.resolve(__agyMaximized); }},
+    onMaximizedChange: function (callback) {{
+      __agyMaximizedCallbacks.push(callback);
+      return function () {{
+        var i = __agyMaximizedCallbacks.indexOf(callback);
+        if (i >= 0) {{ __agyMaximizedCallbacks.splice(i, 1); }}
+      }};
+    }},
     close: __agyWindowControl("close"),
     toggleDevTools: __agyWindowControl("toggleDevTools"),
     zoomIn: function () {{ devlog("bridge-stub", "electronNative.zoomIn belum didukung"); }},
@@ -578,6 +722,7 @@ pub fn build_shim(config: &ShimConfig) -> String {
         home = json_string(&config.home_dir),
         appdata = json_string(&config.app_data_dir),
         host_version = env!("CARGO_PKG_VERSION"),
+        integrated = config.integrated_titlebar,
     )
 }
 
@@ -593,6 +738,7 @@ mod tests {
             home_dir: r"C:\Users\Yoga".into(),
             tmp_dir: r"C:\Users\Yoga\AppData\Local\Temp".into(),
             app_data_dir: r"C:\Users\Yoga\.gemini\antigravity".into(),
+            integrated_titlebar: true,
         });
         assert!(shim.contains("window.__APP_CONFIG__"));
         assert!(shim.contains("window.location.port"));
@@ -630,5 +776,30 @@ mod tests {
         assert!(shim.contains("window.deepLink"));
         assert!(shim.contains("window.electronNative"));
         assert!(shim.contains("window.agyComputerPreview"));
+        // Titlebar terpadu (v0.2.6): tombol overlay, drag area kosong,
+        // dblclick maximize, resize tepi.
+        assert!(shim.contains("agyhost-titlebar"));
+        assert!(shim.contains("agyhost-win-min"));
+        assert!(shim.contains("agyhost-win-max"));
+        assert!(shim.contains("agyhost-win-close"));
+        assert!(shim.contains("window:drag"));
+        assert!(shim.contains("window:toggleMaximize"));
+        assert!(shim.contains("window:resize:"));
+        assert!(shim.contains("__agyIsDragArea"));
+        assert!(shim.contains("__agySetMaximized"));
+        assert!(shim.contains("var __agyIntegratedTitlebar = true;"));
+    }
+
+    #[test]
+    fn shim_native_titlebar_disables_overlay() {
+        let shim = build_shim(&ShimConfig {
+            csrf_token: "token-123".into(),
+            ide_version: "2.42.1".into(),
+            home_dir: r"C:\Users\Yoga".into(),
+            tmp_dir: r"C:\Temp".into(),
+            app_data_dir: r"C:\Users\Yoga\.gemini\antigravity".into(),
+            integrated_titlebar: false,
+        });
+        assert!(shim.contains("var __agyIntegratedTitlebar = false;"));
     }
 }

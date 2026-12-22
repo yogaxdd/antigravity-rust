@@ -21,7 +21,7 @@ sudah ada Antigravity resmi, core otomatis ketemu dan rasanya full
 pack. App Electron resmi boleh tetap ada di disk, tapi tidak pernah
 dijalankan AgyHost.
 
-Status: **v0.2.5** (logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
+Status: **v0.2.6** (title bar terpadu frameless sebaris menu bar UI core; v0.2.5 logo A kiriman pemilik repo di atas latar merah api untuk ikon exe/jendela/tray + splash/pemilih akun/error; v0.2.4 overlay devlog buat diagnosis layar hitam; v0.2.3 fix UI hitam polos: csrfToken shim memakai csrf per-spawn; sebelumnya v0.2.2 fix black screen "unauthorized": host memilih
 port HTTPS UI core, bukan port HTTP RPC; v0.2.1: self-update dari
 GitHub Releases + system tray + perintah `antigravity` dari cmd;
 v0.2: fast switch account + auto-provision core).
@@ -105,6 +105,7 @@ AgyHost.exe --core "C:\path\ke\language_server.exe"   # override lokasi core
             --profile akun-kedua                      # langsung start profil ini
             --list-profiles                           # cetak daftar profil
             --devtools                                # devtools WebView2
+            --native-titlebar                         # title bar Windows bawaan
 ```
 
 Environment variable `AGY_CORE_PATH` juga diterima sebagai pengganti
@@ -176,13 +177,29 @@ Ikon AgyHost di system tray Windows. Klik kiri/double-click =
 tampilkan jendela. Klik kanan = menu: **Buka Antigravity**, **Ganti
 akun** (sama seperti Ctrl+Shift+A), **Buka folder data profil**
 (folder `.gemini` profil aktif di Explorer), **Cek update**, **Pasang
-perintah antigravity**, centang **Tutup ke tray**, **Keluar**.
+perintah antigravity**, **Buka log host**, **DevTools**, centang
+**Tutup ke tray**, centang **Title bar terpadu**, **Keluar**.
 
 Tutup jendela (X) = **sembunyi ke tray, core tetap jalan** (agent di
 background tidak mati). **Keluar** dari tray = core dimatikan bersih
 lalu proses keluar, ikon tray hilang. Perilaku tutup-ke-tray bisa
 dimatikan dari centang menu itu; pilihan tersimpan di
 `%LOCALAPPDATA%\AgyHost\settings.json` (default ON).
+
+## Title bar terpadu (v0.2.6)
+
+Jendela frameless: tidak ada title bar Windows putih dobel di atas
+menu bar UI core. Menu **Antigravity / Workspace / View / Window**
+tetap di kiri, tombol minimize/maximize/close overlay di kanan atas
+sebaris menu (hover close merah, ikon maximize berubah jadi restore
+saat maximized). Area kosong baris atas bisa di-drag untuk memindah
+jendela, double-click area itu maximize/restore, tepi jendela 6px
+bisa di-drag untuk resize. Maximize dibatasi work area monitor
+(tidak menutupi taskbar) dan Aero Snap dipertahankan. Splash,
+pemilih akun, dan halaman error memakai tombol jendela yang sama di
+atas tema merah api. Bila frameless bermasalah di mesinmu, matikan
+dari menu tray **Title bar terpadu** (berlaku sesudah restart) atau
+jalankan dengan `--native-titlebar`.
 
 ## Perintah `antigravity` dari cmd (v0.2.1)
 
@@ -300,11 +317,15 @@ Semua baris devlog juga masuk log host
 menu tray **Buka log host**. DevTools WebView2 bisa dibuka dari menu
 tray **DevTools** atau flag `--devtools`.
 
-## Belum terverifikasi (v0.2.5)
+## Belum terverifikasi (v0.2.6)
 
 Sudah terbukti dari tes LOQ: jendela terbuka, core spawn, dan port
 HTTP RPC core membalas `unauthorized` di root (v0.2.1 black screen).
-Sisanya baru terbukti setelah tes v0.2.5 di LOQ:
+Sisanya baru terbukti setelah tes v0.2.6 di LOQ:
+
+- **Title bar terpadu**: drag dari area kosong menu bar, double-click
+  maximize/restore, resize tepi, Aero Snap, dan maximize tidak
+  menutupi taskbar belum terverifikasi di Windows asli.
 
 - **Auto-provision core**: resolusi URL dari halaman download/feed,
   unduhan + progres, verifikasi Authenticode Google LLC, dan install

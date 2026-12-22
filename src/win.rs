@@ -252,3 +252,133 @@ pub fn broadcast_setting_change() {
 
 #[cfg(not(windows))]
 pub fn broadcast_setting_change() {}
+
+/// Titlebar terpadu (v0.2.6): subclass WndProc jendela frameless.
+/// - WM_NCCALCSIZE -> client area memenuhi seluruh jendela (tidak ada
+///   title bar Windows dobel di atas menu bar UI core).
+/// - WM_GETMINMAXINFO -> maximize dibatasi work area monitor, jadi
+///   tidak menutupi taskbar.
+/// - WM_NCHITTEST -> tepi jendela tetap resize/caption untuk bagian
+///   yang benar-benar kena parent (sebagian besar mouse diterima
+///   WebView2; resize/drag utama lewat ipc shim).
+///   Style WS_THICKFRAME|WS_CAPTION dipertahankan supaya Aero Snap
+///   dan shadow DWM tetap bekerja.
+#[cfg(windows)]
+static FRAMELESS_OLD_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+pub fn install_frameless(hwnd: isize) {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWLP_WNDPROC, GWL_STYLE,
+        SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_THICKFRAME,
+    };
+    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_STYLE,
+            style | (WS_CAPTION | WS_THICKFRAME) as isize,
+        );
+        let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, frameless_proc as *const () as isize);
+        FRAMELESS_OLD_PROC.store(old, Ordering::SeqCst);
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn install_frameless(_hwnd: isize) {}
+
+#[cfg(windows)]
+unsafe extern "system" fn frameless_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, GetWindowRect, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+        HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, MINMAXINFO, WM_GETMINMAXINFO,
+        WM_NCCALCSIZE, WM_NCHITTEST,
+    };
+    match msg {
+        WM_NCCALCSIZE if wparam != 0 => 0,
+        WM_GETMINMAXINFO => {
+            let info = &mut *(lparam as *mut MINMAXINFO);
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if !monitor.is_null() {
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(monitor, &mut mi) != 0 {
+                    let work = mi.rcWork;
+                    let full = mi.rcMonitor;
+                    info.ptMaxPosition.x = work.left - full.left;
+                    info.ptMaxPosition.y = work.top - full.top;
+                    info.ptMaxSize.x = work.right - work.left;
+                    info.ptMaxSize.y = work.bottom - work.top;
+                    info.ptMaxTrackSize = info.ptMaxSize;
+                }
+            }
+            0
+        }
+        WM_NCHITTEST => {
+            if IsZoomed(hwnd) != 0 {
+                return HTCLIENT as isize;
+            }
+            let mut rect: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return HTCLIENT as isize;
+            }
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let border = 8;
+            let left = x < rect.left + border;
+            let right = x >= rect.right - border;
+            let top = y < rect.top + border;
+            let bottom = y >= rect.bottom - border;
+            let hit = match (top, bottom, left, right) {
+                (true, _, true, _) => HTTOPLEFT,
+                (true, _, _, true) => HTTOPRIGHT,
+                (_, true, true, _) => HTBOTTOMLEFT,
+                (_, true, _, true) => HTBOTTOMRIGHT,
+                (true, _, _, _) => HTTOP,
+                (_, true, _, _) => HTBOTTOM,
+                (_, _, true, _) => HTLEFT,
+                (_, _, _, true) => HTRIGHT,
+                _ if y < rect.top + 36 => HTCAPTION,
+                _ => HTCLIENT,
+            };
+            hit as isize
+        }
+        _ => {
+            let old = FRAMELESS_OLD_PROC.load(Ordering::SeqCst);
+            if old != 0 {
+                let proc: unsafe extern "system" fn(
+                    windows_sys::Win32::Foundation::HWND,
+                    u32,
+                    windows_sys::Win32::Foundation::WPARAM,
+                    windows_sys::Win32::Foundation::LPARAM,
+                )
+                    -> windows_sys::Win32::Foundation::LRESULT = std::mem::transmute(old);
+                CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
+            } else {
+                windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(
+                    hwnd, msg, wparam, lparam,
+                )
+            }
+        }
+    }
+}

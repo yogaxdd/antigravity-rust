@@ -1,5 +1,26 @@
 # Changelog AgyHost
 
+## v0.2.6 — 22 Des 2026
+
+- **Title bar terpadu** (permintaan Yoga sesudah melihat title bar
+  Windows putih dobel di atas menu bar hitam UI core: "bisa ga ini
+  di gandeng? kaya jangan gitu"). Jendela frameless: menu bar UI
+  core jadi baris teratas, tombol minimize/maximize/close overlay
+  di kanan atas sebaris menu (hover close merah, ikon restore saat
+  maximized, state juga diteruskan ke `electronNative.isMaximized`/
+  `onMaximizedChange`). Drag hanya dari area kosong baris atas
+  (target tanpa teks langsung dan bukan elemen interaktif, jadi
+  klik menu tidak ketelan), double-click area kosong =
+  maximize/restore, resize dari tepi 6px dengan kursor resize.
+  Subclass Win32: `WM_NCCALCSIZE` (client memenuhi jendela),
+  `WM_GETMINMAXINFO` (maximize sebatas work area, taskbar tidak
+  tertutup), `WM_NCHITTEST` tepi, style `WS_CAPTION|WS_THICKFRAME`
+  dipertahankan untuk Aero Snap + shadow. Splash/pemilih/error
+  memakai tombol yang sama di atas tema merah api. Close tetap
+  menghormati close-to-tray. Kembali ke title bar bawaan: menu tray
+  **Title bar terpadu** (tersimpan di settings.json, berlaku
+  sesudah restart) atau flag `--native-titlebar`.
+
 ## v0.2.5 — 22 Des 2026
 
 - **Logo baru + latar merah api** (permintaan Yoga: gambar logo A
