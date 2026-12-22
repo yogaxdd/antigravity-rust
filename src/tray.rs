@@ -245,7 +245,7 @@ mod imp {
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = WM_TRAYICON;
         data.hIcon = load_icon();
-        let tip = "Antigravity (AgyHost)";
+        let tip = "Rustivity (AgyHost)";
         for (dst, src) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
             *dst = src;
         }
@@ -269,7 +269,7 @@ mod imp {
             let label_w = wide(label);
             AppendMenuW(menu, flags, id, label_w.as_ptr());
         };
-        append(menu, ID_SHOW, "Buka Antigravity", false);
+        append(menu, ID_SHOW, "Buka Rustivity", false);
         // Submenu Ganti akun: klik akun = switch satu klik langsung,
         // tanpa membuka pemilih. "Kelola akun…" membuka account
         // manager (tambah/hapus/status lengkap).

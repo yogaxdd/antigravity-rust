@@ -123,7 +123,7 @@ fn page(title: &str, body: &str) -> String {
 <body><div class="wrap">
 {LOGO_IMG}
 {body}
-<div class="host">AgyHost Rust v{HOST_VERSION} · Ctrl+Shift+A ganti akun</div>
+<div class="host">Rustivity (AgyHost) v{HOST_VERSION} · Ctrl+Shift+A ganti akun</div>
 </div></body></html>"#
     )
 }
@@ -160,8 +160,8 @@ window.__agyHostPage = (function () {
 
 pub fn splash_html() -> String {
     page(
-        "Antigravity",
-        r#"<h1>Antigravity</h1>
+        "Rustivity (AgyHost)",
+        r#"<h1>Rustivity</h1>
 <div class="status" id="agy-status">Menyalakan core…</div>
 <div class="progress" id="agy-progress"><div id="agy-progress-bar"></div></div>
 <div class="dots"><span></span><span></span><span></span></div>"#,
@@ -170,7 +170,7 @@ pub fn splash_html() -> String {
 
 pub fn error_html(message: &str, log_path: &str) -> String {
     page(
-        "Antigravity",
+        "Rustivity (AgyHost)",
         &format!(
             r#"<h1>Core gagal menyala</h1>
 <div class="error-box">{}</div>
@@ -192,7 +192,7 @@ pub fn error_html(message: &str, log_path: &str) -> String {
 pub fn provision_html(tried_paths: &[String], log_path: &str) -> String {
     let tried = tried_paths.join("\n");
     page(
-        "Antigravity",
+        "Rustivity (AgyHost)",
         &format!(
             r#"<h1>Core belum terinstall</h1>
 <div class="status" id="agy-status">AgyHost adalah host Rust ringan; core Antigravity
@@ -285,7 +285,7 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
         None => String::new(),
     };
     page(
-        "Antigravity — akun",
+        "Rustivity — akun",
         &format!(
             r#"<h1>Akun</h1>
 <div class="status">Klik akun untuk langsung pindah. Token tiap akun
@@ -322,9 +322,9 @@ berlangsung — callback login ditangani core yang sedang jalan.</div>"#
         ""
     };
     page(
-        "Antigravity",
+        "Rustivity (AgyHost)",
         &format!(
-            r#"<h1>Antigravity</h1>
+            r#"<h1>Rustivity</h1>
 <div class="status" id="agy-status">Pindah ke {}…</div>
 <div class="progress" id="agy-progress"><div id="agy-progress-bar"></div></div>
 <div class="dots"><span></span><span></span><span></span></div>
@@ -392,7 +392,7 @@ mod tests {
         assert!(html.contains("merah") || html.contains("#a4161a"));
         assert!(html.contains("data:image/png;base64,"));
         assert!(html.contains("Menyalakan core"));
-        assert!(html.contains("Antigravity"));
+        assert!(html.contains("Rustivity"));
         assert!(html.contains(HOST_VERSION));
     }
 

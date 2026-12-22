@@ -1,10 +1,14 @@
-# AgyHost — Antigravity versi host Rust
+# Rustivity (AgyHost) — Antigravity versi host Rust
 
 [![Release](https://img.shields.io/github/v/release/yogaxdd/antigravity-rust?include_prereleases&label=release)](https://github.com/yogaxdd/antigravity-rust/releases)
 [![Build Windows](https://github.com/yogaxdd/antigravity-rust/actions/workflows/build-windows.yml/badge.svg)](https://github.com/yogaxdd/antigravity-rust/actions/workflows/build-windows.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Host Rust ringan pengganti Electron untuk Antigravity di Windows.
+**Rustivity** adalah nama tampilan AgyHost: host Rust ringan
+pengganti Electron untuk Antigravity di Windows. Menu bar UI
+menampilkan **Rustivity**, judul jendela **Rustivity (AgyHost)**,
+dan item versi di menu menampilkan versi host + versi core
+(mis. `Rustivity v0.3.4 · Core 2.42.0.0`).
 UI-nya tetap UI Antigravity asli, core-nya tetap core resmi Google,
 yang dibuang cuma lapis Electron-nya yang berat.
 
@@ -168,6 +172,17 @@ core profil yang belum selesai login.
 - **Single-instance** (v0.3.1) — membuka AgyHost kedua tidak
   menyalakan core kedua; jendela instance pertama difokuskan
   (termasuk dari tray) lalu instance kedua keluar.
+- **Menu Rustivity** (v0.3.4) — label menu bar UI core jadi
+  **Rustivity**, item versinya `Rustivity v<versi host> · Core
+  <versi core>`, dan dropdown-nya berisi bagian **Fitur
+  Rustivity**: account manager (Ctrl+Shift+A), zoom
+  (Ctrl++/Ctrl+-/Ctrl+0), devlog (Ctrl+Shift+L), cek update,
+  mode hemat RAM, tray + tutup ke tray, self-update GitHub
+  Releases, single-instance, title bar terpadu. Item yang punya
+  aksi host bisa diklik langsung; **Check for Updates** di menu
+  itu mengecek update AgyHost dari GitHub Releases. Patch-nya
+  hanya menu bar + dropdown, kata Antigravity di conversation/
+  settings/terms tidak diubah.
 
 ## Peringatan: cek versi core (bug SSD)
 

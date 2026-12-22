@@ -1077,6 +1077,234 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }});
   }}
 
+  // ---- Branding Rustivity (v0.3.4) ----
+  // Menu bar UI core adalah DOM core, jadi branding dilakukan
+  // patch DOM hati-hati dari shim: HANYA label menu bar persis
+  // "Antigravity" di baris atas dan dropdown-nya (item Version /
+  // Check for Updates) yang diubah. Kata Antigravity di
+  // conversation/settings/terms tidak disentuh. MutationObserver
+  // memasang ulang patch bila React me-render ulang menu.
+  // "Rustivity" = nama tampilan AgyHost, bukan produk resmi Google;
+  // core/model/kuota tetap Antigravity resmi.
+  var __agyHostVersion = "{host_version}";
+  var __agyCoreVersion =
+    (window.__APP_CONFIG__ && window.__APP_CONFIG__.appVersion) || "";
+  function __agyElText(el) {{
+    return el && el.textContent ? String(el.textContent).trim() : "";
+  }}
+  function __agyElRect(el) {{
+    try {{ return el.getBoundingClientRect(); }} catch (e) {{ return null; }}
+  }}
+  function __agyReplaceElText(el, text) {{
+    var done = false;
+    (function walk(node) {{
+      for (var i = 0; i < node.childNodes.length; i++) {{
+        var child = node.childNodes[i];
+        if (child.nodeType === 3 && child.textContent.trim()) {{
+          child.textContent = done ? "" : text;
+          done = true;
+        }} else if (child.nodeType === 1) {{ walk(child); }}
+      }}
+    }})(el);
+    if (!done) {{ el.textContent = text; }}
+  }}
+  // Kandidat elemen menu: daun/nyaris daun saja (anak <= 4) supaya
+  // textContent kontainer besar tidak ikut dihitung dan kata
+  // Antigravity di isi conversation tidak pernah kena.
+  function __agyMenuCandidates() {{
+    var nodes = document.querySelectorAll(
+      "button,[role='menuitem'],[role='button'],a,li,span,div");
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {{
+      var el = nodes[i];
+      if (el.children && el.children.length > 4) {{ continue; }}
+      if (el.id && el.id.indexOf("agyhost-") === 0) {{ continue; }}
+      if (el.closest && el.closest("#agyhost-rustivity-features")) {{
+        continue;
+      }}
+      out.push(el);
+    }}
+    return out;
+  }}
+  function __agyFindMenuExact(text, maxTop, maxLeft) {{
+    var best = null;
+    var bestArea = Infinity;
+    var nodes = __agyMenuCandidates();
+    for (var i = 0; i < nodes.length; i++) {{
+      var el = nodes[i];
+      var raw = el.textContent || "";
+      if (raw.length > 48 || raw.trim() !== text) {{ continue; }}
+      var rect = __agyElRect(el);
+      if (!rect || rect.width <= 0 || rect.top > maxTop ||
+          rect.left > maxLeft) {{ continue; }}
+      var area = rect.width * Math.max(rect.height, 1);
+      if (area < bestArea) {{ best = el; bestArea = area; }}
+    }}
+    return best;
+  }}
+  // Item versi dropdown: "Version 2.42.0.0" sebelum patch, atau
+  // "Rustivity v<host> · Core <core>" sesudah patch (supaya bagian
+  // fitur bisa dipasang ulang bila React membuangnya).
+  function __agyFindVersionItem() {{
+    var best = null;
+    var bestArea = Infinity;
+    var nodes = __agyMenuCandidates();
+    for (var i = 0; i < nodes.length; i++) {{
+      var el = nodes[i];
+      var text = __agyElText(el);
+      var match = text.match(/^Version\s+([0-9][0-9A-Za-z.\-]*)$/) ||
+        text.match(/^Rustivity v[0-9][0-9A-Za-z.\-]*(?:\s+·\s+Core\s+([0-9][0-9A-Za-z.\-]*))?$/);
+      if (!match) {{ continue; }}
+      var rect = __agyElRect(el);
+      if (!rect || rect.width <= 0 || rect.top > 400 ||
+          rect.left > 500) {{ continue; }}
+      var area = rect.width * Math.max(rect.height, 1);
+      if (area < bestArea) {{
+        best = {{ el: el, core: match[1] || __agyCoreVersion }};
+        bestArea = area;
+      }}
+    }}
+    return best;
+  }}
+  function __agyCloseCoreMenu() {{
+    try {{
+      document.dispatchEvent(new KeyboardEvent("keydown",
+        {{ key: "Escape", bubbles: true }}));
+    }} catch (e) {{ /* abaikan */ }}
+  }}
+  function __agyFeatureItem(label, action) {{
+    var item = document.createElement("div");
+    item.setAttribute("role", "menuitem");
+    item.textContent = label;
+    item.style.cssText = "padding:5px 12px;font:inherit;color:inherit;" +
+      "white-space:nowrap;" +
+      (action ? "cursor:pointer;" : "opacity:.72;cursor:default;");
+    if (action) {{
+      item.addEventListener("mouseenter", function () {{
+        item.style.background = "rgba(255,255,255,.09)";
+      }});
+      item.addEventListener("mouseleave", function () {{
+        item.style.background = "transparent";
+      }});
+      item.addEventListener("click", function (event) {{
+        event.preventDefault();
+        event.stopPropagation();
+        __agyCloseCoreMenu();
+        action();
+      }});
+    }}
+    return item;
+  }}
+  function __agyRustivityFeatures() {{
+    var section = document.createElement("div");
+    section.id = "agyhost-rustivity-features";
+    section.style.cssText = "border-top:1px solid rgba(255,255,255,.14);" +
+      "margin-top:4px;padding:4px 0;max-height:46vh;overflow-y:auto";
+    var header = document.createElement("div");
+    header.textContent = "Fitur Rustivity (AgyHost v" +
+      __agyHostVersion + ")";
+    header.style.cssText = "padding:5px 12px;font:inherit;" +
+      "opacity:.6;white-space:nowrap";
+    section.appendChild(header);
+    section.appendChild(__agyFeatureItem(
+      "Account manager — Ctrl+Shift+A",
+      function () {{ ipc("switchAccount:"); }}));
+    section.appendChild(__agyFeatureItem(
+      "Zoom in — Ctrl++", function () {{ __agyZoom("zoomIn"); }}));
+    section.appendChild(__agyFeatureItem(
+      "Zoom out — Ctrl+-", function () {{ __agyZoom("zoomOut"); }}));
+    section.appendChild(__agyFeatureItem(
+      "Zoom reset 100% — Ctrl+0",
+      function () {{ __agyZoom("zoomReset"); }}));
+    section.appendChild(__agyFeatureItem(
+      "Devlog — Ctrl+Shift+L",
+      function () {{ __agyDevlogInstall(); __agyDevlogToggle(); }}));
+    section.appendChild(__agyFeatureItem(
+      "Cek update Rustivity",
+      function () {{ ipc("update:check"); }}));
+    section.appendChild(__agyFeatureItem(
+      "Mode hemat RAM — menu tray", null));
+    section.appendChild(__agyFeatureItem(
+      "Tray + tutup ke tray", null));
+    section.appendChild(__agyFeatureItem(
+      "Self-update dari GitHub Releases", null));
+    section.appendChild(__agyFeatureItem("Single-instance", null));
+    section.appendChild(__agyFeatureItem("Title bar terpadu", null));
+    return section;
+  }}
+  function __agyPatchRustivityMenu() {{
+    // Hanya halaman UI core (origin loopback berport); splash/
+    // pemilih akun host sudah berbranding Rustivity dari Rust.
+    if (!__agyPort || !document.body) {{ return; }}
+    if (document.title === "Antigravity") {{
+      document.title = "Rustivity";
+    }}
+    var label = __agyFindMenuExact("Antigravity", 48, 320);
+    if (label) {{ __agyReplaceElText(label, "Rustivity"); }}
+    var version = __agyFindVersionItem();
+    if (version) {{
+      var wanted = "Rustivity v" + __agyHostVersion +
+        (version.core ? " · Core " + version.core : "");
+      if (__agyElText(version.el) !== wanted) {{
+        __agyReplaceElText(version.el, wanted);
+      }}
+    }}
+    var check = __agyFindMenuExact("Check for Updates", 400, 500);
+    if (check && !check.__agyRustivityBound) {{
+      check.__agyRustivityBound = true;
+      // Capture + stopPropagation: handler core tidak ikut jalan,
+      // klik ini mengecek update HOST (banner/dialog Releases).
+      check.addEventListener("click", function (event) {{
+        event.preventDefault();
+        event.stopPropagation();
+        __agyCloseCoreMenu();
+        devlog("rustivity",
+          "Check for Updates -> cek update host v" + __agyHostVersion);
+        ipc("update:check");
+      }}, true);
+    }}
+    if (version && check &&
+        !document.getElementById("agyhost-rustivity-features")) {{
+      // Kontainer dropdown = leluhur terkecil item Version yang
+      // juga memuat Check for Updates.
+      var container = version.el;
+      for (var depth = 0; depth < 7 && container; depth++) {{
+        container = container.parentElement;
+        if (container && container.contains &&
+            container.contains(check)) {{
+          var rect = __agyElRect(container);
+          if (!rect || rect.width <= 560) {{
+            container.appendChild(__agyRustivityFeatures());
+          }}
+          break;
+        }}
+      }}
+    }}
+  }}
+  window.__agyPatchRustivityMenu = __agyPatchRustivityMenu;
+  if (__agyPort && window.MutationObserver) {{
+    var __agyRustivityTimer = null;
+    var __agyRustivityObserver = new MutationObserver(function () {{
+      if (__agyRustivityTimer) {{ return; }}
+      __agyRustivityTimer = setTimeout(function () {{
+        __agyRustivityTimer = null;
+        try {{ __agyPatchRustivityMenu(); }} catch (e) {{
+          devlog("rustivity", "patch menu gagal: " + e);
+        }}
+      }}, 80);
+    }});
+    var __agyRustivityStart = function () {{
+      if (!document.documentElement) {{ return; }}
+      __agyRustivityObserver.observe(document.documentElement,
+        {{ childList: true, subtree: true, characterData: true }});
+      __agyPatchRustivityMenu();
+    }};
+    if (document.readyState === "loading") {{
+      document.addEventListener("DOMContentLoaded",
+        __agyRustivityStart);
+    }} else {{ __agyRustivityStart(); }}
+  }}
+
   // Fast switch account dari dalam UI core: Ctrl+Shift+A -> host
   // mematikan core bersih lalu menampilkan pemilih profil.
   try {{
@@ -1216,6 +1444,24 @@ mod tests {
         assert!(shim.contains("actuatorProxy: Object.freeze"));
         assert!(shim.contains("open: __agyRejectStub(\"agyComputerPreview.open\")"));
         assert!(shim.contains("browser internal belum didukung AgyHost"));
+        // Branding Rustivity (v0.3.4): patch menu bar + dropdown
+        // saja, versi host + core, Check for Updates ke host,
+        // item fitur dengan aksi host.
+        assert!(shim.contains("__agyPatchRustivityMenu"));
+        assert!(shim.contains("MutationObserver"));
+        assert!(shim.contains(r#"__agyFindMenuExact("Antigravity", 48, 320)"#));
+        assert!(shim.contains(r#"__agyReplaceElText(label, "Rustivity")"#));
+        assert!(shim.contains("Rustivity v\" + __agyHostVersion"));
+        assert!(shim.contains("· Core "));
+        assert!(shim.contains(r#"ipc("update:check")"#));
+        assert!(shim.contains("agyhost-rustivity-features"));
+        assert!(shim.contains("Account manager — Ctrl+Shift+A"));
+        assert!(shim.contains("Zoom reset 100% — Ctrl+0"));
+        assert!(shim.contains("Devlog — Ctrl+Shift+L"));
+        assert!(shim.contains("Mode hemat RAM — menu tray"));
+        assert!(shim.contains("Self-update dari GitHub Releases"));
+        assert!(shim.contains("Single-instance"));
+        assert!(shim.contains("Title bar terpadu"));
     }
 
     #[test]

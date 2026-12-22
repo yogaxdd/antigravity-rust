@@ -84,6 +84,9 @@ enum UserEvent {
     CoreExited(u64),
     ProvisionDone(u64, Result<(), String>),
     UpdateCheckDone(Result<Option<update::UpdateInfo>, String>, bool),
+    /// Cek update manual dari menu Rustivity di UI core
+    /// (ipc update:check); sama seperti tray Cek update.
+    CheckUpdate,
     UpdateNow,
     UpdateDismiss,
     UpdateProgress(String),
@@ -903,7 +906,7 @@ fn main() {
     // Jendela + splash/picker/provision langsung.
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let window = match WindowBuilder::new()
-        .with_title("Antigravity")
+        .with_title("Rustivity (AgyHost)")
         .with_inner_size(tao::dpi::LogicalSize::new(1400.0, 900.0))
         .with_window_icon(window_icon())
         // Terpadu: frameless, menu bar UI core jadi baris teratas.
@@ -988,6 +991,8 @@ fn main() {
             } else if let Some(slug) = body.strip_prefix("profile:delete:") {
                 host_log!("ipc profile:delete slug={slug}");
                 let _ = ipc_proxy.send_event(UserEvent::DeleteProfile(slug.to_string()));
+            } else if body == "update:check" {
+                let _ = ipc_proxy.send_event(UserEvent::CheckUpdate);
             } else if body == "update:now" {
                 let _ = ipc_proxy.send_event(UserEvent::UpdateNow);
             } else if body == "update:dismiss" {
@@ -1643,6 +1648,18 @@ fn main() {
                         win::message_box("AgyHost — download core gagal", &message);
                     }
                 }
+            }
+            Event::UserEvent(UserEvent::CheckUpdate) => {
+                // Dari menu Rustivity "Check for Updates" di UI core:
+                // cek update host (GitHub Releases), hasil manual sama
+                // seperti tray Cek update (banner/dialog).
+                host_log!("cek update manual dari menu Rustivity");
+                let check_proxy = proxy.clone();
+                std::thread::spawn(move || {
+                    let result = update::check_for_update();
+                    let _ = check_proxy
+                        .send_event(UserEvent::UpdateCheckDone(result, true));
+                });
             }
             Event::UserEvent(UserEvent::UpdateCheckDone(result, manual)) => {
                 let sumber = if manual { "tray" } else { "background" };

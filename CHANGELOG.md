@@ -1,5 +1,25 @@
 # Changelog AgyHost
 
+## v0.3.4 — 22 Des 2026
+
+- **Branding Rustivity**: nama tampilan AgyHost sekarang
+  **Rustivity**. Label menu bar UI core "Antigravity" jadi
+  "Rustivity" (patch DOM shim + MutationObserver, hanya menu
+  bar baris atas dan dropdown-nya; kata Antigravity di
+  conversation/settings/terms tidak disentuh), item
+  "Version 2.42.0.0" jadi "Rustivity v<versi host> · Core
+  <versi core>", judul jendela/splash/tray "Rustivity
+  (AgyHost)".
+- **Fitur Rustivity di dropdown menu**: account manager
+  (Ctrl+Shift+A), zoom in/out/reset (Ctrl++/Ctrl+-/Ctrl+0),
+  devlog (Ctrl+Shift+L), dan cek update bisa diklik langsung
+  dari menu; mode hemat RAM, tray + tutup ke tray, self-update
+  GitHub Releases, single-instance, dan title bar terpadu
+  ditampilkan sebagai info.
+- **Check for Updates** di menu UI core sekarang mengecek update
+  host AgyHost dari GitHub Releases (ipc `update:check`, sama
+  seperti tray Cek update), bukan updater Electron core.
+
 ## v0.3.3 — 22 Des 2026
 
 - **Jendela cmd/console disembunyikan**: semua proses anak yang
