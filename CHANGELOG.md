@@ -1,5 +1,19 @@
 # Changelog AgyHost
 
+## v0.4.10 — 23 Des 2026 (ZIP TEST, belum rilis)
+
+- **Listener OAuth host tidak cepat tutup**: hidup 10 menit penuh
+  atau sampai batal manual; request buruk/favicon/callback basi
+  tidak membunuhnya, hanya penolakan Google ber-state sama yang
+  fatal. Account manager menampilkan port listener + countdown +
+  tombol Batalkan login Google.
+- **Callback manual diarahkan benar**: sesi OAuth host aktif =
+  callback ditempel diteruskan ke handler OAuth host (bukan
+  listener core); port beda ditolak sebagai callback sesi lama.
+  Error membedakan listener OAuth host tutup vs listener core.
+- ZIP test saja; publish hanya sesudah switch dua akun terbukti
+  di LOQ.
+
 ## v0.4.9 — 23 Des 2026 (ZIP TEST, belum rilis)
 
 - **Switch tidak mentok client_secret**: access vault masih segar

@@ -489,7 +489,10 @@ diverifikasi; project/conversation tetap sama.
 **OAuth host (eksperimental berisiko)** tetap ada di account
 manager dengan konfirmasi: consent screen bilang Antigravity tapi
 penerima token Rustivity, risiko anti-abuse/ToS sedang-tinggi.
-Bukan jalur default.
+Bukan jalur default. Listener callback-nya hidup 10 menit
+(port + countdown tampil di account manager, bisa dibatalkan);
+callback yang ditempel manual selama sesi itu diteruskan ke
+handler OAuth host, bukan core.
 
 Switch/import tidak butuh client_secret. Secret opsional hanya
 untuk OAuth host eksperimental di atas. Import/export JSON email +

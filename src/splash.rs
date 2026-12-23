@@ -230,7 +230,23 @@ Path yang sudah dicoba:
 /// dipakai, status login dari metadata file token core — isi token
 /// tidak pernah dibaca host), tombol Masuk/Switch satu klik, hapus
 /// untuk profil tambahan, dan tambah akun yang jelas.
+/// Status sesi OAuth host aktif: port listener + sisa detik.
+/// Countdown jalan di JS halaman; tombol batal kirim ipc.
+#[derive(Debug, Clone, Copy)]
+pub struct OAuthStatus {
+    pub port: u16,
+    pub remaining_secs: u64,
+}
+
 pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
+    picker_html_oauth(cards, notice, None)
+}
+
+pub fn picker_html_oauth(
+    cards: &[AccountCard],
+    notice: Option<&str>,
+    oauth: Option<OAuthStatus>,
+) -> String {
     let mut rows = String::new();
     for card in cards {
         let p = &card.profile;
@@ -296,6 +312,16 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
             name = html_escape(&p.name),
         ));
     }
+    let oauth_html = match oauth {
+        Some(st) => format!(
+            r#"<div class="notice" id="agy-oauth-status" data-remaining="{remaining}">Login Google (OAuth host) berjalan. Listener callback Rustivity <b>http://127.0.0.1:{port}/callback</b> hidup <span id="agy-oauth-countdown">{mm}:{ss:02}</span> lagi. Selesaikan login di Chrome; kalau Chrome gagal membuka callback, tempel URL-nya di kolom Callback di bawah — diteruskan ke handler OAuth host ini, bukan core.</div><div class="btn-row"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:cancel-google')">Batalkan login Google</button></div><script>(function(){{var el=document.getElementById('agy-oauth-status');var left=parseInt(el.getAttribute('data-remaining'),10)||0;var cd=document.getElementById('agy-oauth-countdown');setInterval(function(){{if(left>0)left--;var m=Math.floor(left/60),s=left%60;if(cd)cd.textContent=m+':'+(s<10?'0':'')+s;}},1000);}})();</script>"#,
+            remaining = st.remaining_secs,
+            port = st.port,
+            mm = st.remaining_secs / 60,
+            ss = st.remaining_secs % 60,
+        ),
+        None => String::new(),
+    };
     let notice_html = match notice {
         Some(msg) => format!(
             r#"<div class="notice">{}</div><div class="btn-row"><button onclick="window.__agyHostPage.ipc('session:deep-clear')">Bersihkan sesi &amp; login ulang</button></div>"#,
@@ -310,6 +336,7 @@ pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
 <div class="status">Klik akun untuk langsung pindah. Satu folder data bersama;
 yang diganti hanya token-nya, lalu core di-restart.</div>
 {notice_html}
+{oauth_html}
 <div class="section"><div class="section-title">Akun tersimpan</div>
 <div class="profiles">{rows}</div>
 <div class="btn-row"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button><button class="secondary" onclick="window.__agyHostPage.ipc('projects:recover')">Pulihkan Projects</button><button class="secondary" onclick="window.__agyHostPage.ipc('profile:repair-binding')">Perbaiki binding</button></div></div>
@@ -491,6 +518,23 @@ mod tests {
         assert!(!html.contains("function addProfile("));
         assert!(!html.contains("onclick=\"ipc("));
         assert!(!html.contains("onclick=\"addProfile()\""));
+    }
+
+    #[test]
+    fn picker_oauth_status_port_countdown_cancel() {
+        let html = picker_html_oauth(
+            &sample_cards(),
+            None,
+            Some(OAuthStatus {
+                port: 2097,
+                remaining_secs: 600,
+            }),
+        );
+        assert!(html.contains("127.0.0.1:2097/callback"));
+        assert!(html.contains("agy-oauth-countdown"));
+        assert!(html.contains("10:00"));
+        assert!(html.contains("profile:cancel-google"));
+        assert!(html.contains("bukan core"));
     }
 
     #[test]

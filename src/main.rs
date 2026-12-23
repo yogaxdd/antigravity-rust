@@ -67,8 +67,9 @@ mod vault;
 mod win;
 
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -119,8 +120,9 @@ enum UserEvent {
     SelectProfile(String),
     AddProfile(String),
     AddGoogleAccount,
+    CancelGoogleAccount,
     OAuthDone(Result<oauth::OAuthAccount, String>),
-    OAuthListening(u16),
+    OAuthListening(u16, u64),
     AuthNoModel(u64),
     RepairBinding,
     DeleteProfile(String),
@@ -700,6 +702,10 @@ struct HostState {
     google_client_id: String,
     google_client_secret: String,
     oauth_running: bool,
+    /// Port listener OAuth host aktif (bukan port core).
+    oauth_port: Option<u16>,
+    oauth_deadline: Option<Instant>,
+    oauth_control: Option<Sender<oauth::OAuthControl>>,
     switch_restarts: u8,
     no_model_reported_generation: u64,
     discord: Option<discord::DiscordHandle>,
@@ -1211,6 +1217,41 @@ fn forward_auth_callback(raw: &str) -> Result<u16, String> {
     Ok(status)
 }
 
+/// Tujuan callback manual: handler OAuth host bila sesi OAuth
+/// host aktif, selain itu listener core. Port URL yang beda dari
+/// port listener host = mismatch (callback sesi lama), bukan
+/// diteruskan ke core.
+#[derive(Debug, PartialEq, Eq)]
+enum CallbackRoute {
+    OAuthHost,
+    Core,
+    OAuthPortMismatch(u16),
+}
+
+fn callback_route(oauth_port: Option<u16>, url_port: u16) -> CallbackRoute {
+    match oauth_port {
+        Some(port) if port == url_port => CallbackRoute::OAuthHost,
+        Some(port) => CallbackRoute::OAuthPortMismatch(port),
+        None => CallbackRoute::Core,
+    }
+}
+
+/// Status OAuth host untuk account manager (port + countdown).
+fn oauth_status(state: &HostState) -> Option<splash::OAuthStatus> {
+    if !state.oauth_running {
+        return None;
+    }
+    let port = state.oauth_port?;
+    let remaining = state
+        .oauth_deadline
+        .map(|d| d.saturating_duration_since(Instant::now()).as_secs())
+        .unwrap_or(oauth::LISTENER_TIMEOUT_SECS);
+    Some(splash::OAuthStatus {
+        port,
+        remaining_secs: remaining,
+    })
+}
+
 /// Loop guard switch: maksimal 1 restart otomatis.
 fn switch_restart_allowed(restarts: u8) -> bool {
     restarts < 1
@@ -1387,6 +1428,9 @@ fn main() {
         google_client_id: host_settings.google_client_id.clone(),
         google_client_secret: host_settings.google_client_secret.clone(),
         oauth_running: false,
+        oauth_port: None,
+        oauth_deadline: None,
+        oauth_control: None,
         switch_restarts: 0,
         no_model_reported_generation: 0,
         discord: None,
@@ -1496,6 +1540,8 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::SelectProfile(slug.to_string()));
             } else if body == "profile:add-google" {
                 let _ = ipc_proxy.send_event(UserEvent::AddGoogleAccount);
+            } else if body == "profile:cancel-google" {
+                let _ = ipc_proxy.send_event(UserEvent::CancelGoogleAccount);
             } else if body == "profile:repair-binding" {
                 let _ = ipc_proxy.send_event(UserEvent::RepairBinding);
             } else if let Some(url) = body.strip_prefix("auth:callback:") {
@@ -2206,7 +2252,7 @@ fn main() {
 
             Event::UserEvent(UserEvent::AddGoogleAccount) => {
                 if state.oauth_running {
-                    win::message_box_info("Rustivity — tambah akun Google", "Login Google sedang berjalan di browser. Selesaikan atau tunggu timeout 5 menit.");
+                    let _ = webview.load_html(&splash::picker_html_oauth(&account_cards(&state), None, oauth_status(&state)));
                     return;
                 }
                 if !win::confirm_box(
@@ -2217,25 +2263,40 @@ fn main() {
                     return;
                 }
                 state.oauth_running = true;
-                host_log!("OAuth host eksperimental dimulai atas konfirmasi user");
-                let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some("Browser Google dibuka. Login akun yang mau ditambah, lalu balik ke Rustivity. UI Antigravity tidak perlu dibuka.")));
+                state.oauth_port = None;
+                state.oauth_deadline = Some(Instant::now() + Duration::from_secs(oauth::LISTENER_TIMEOUT_SECS));
+                host_log!("OAuth host eksperimental dimulai atas konfirmasi user; listener hidup {} detik", oauth::LISTENER_TIMEOUT_SECS);
+                let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some("Browser Google dibuka. Listener callback Rustivity hidup 10 menit — selesaikan login, lalu balik ke sini. UI Antigravity tidak perlu dibuka.")));
                 let oauth_proxy = proxy.clone();
                 let client_id = state.google_client_id.clone();
                 let client_secret = state.google_client_secret.clone();
                 let port_proxy = proxy.clone();
+                let (control_tx, control_rx) = std::sync::mpsc::channel::<oauth::OAuthControl>();
+                state.oauth_control = Some(control_tx);
                 std::thread::spawn(move || {
-                    let result = oauth::add_account_google(&client_id, &client_secret, win::open_external, |port| {
-                        let _ = port_proxy.send_event(UserEvent::OAuthListening(port));
-                    });
+                    let result = oauth::add_account_google(&client_id, &client_secret, win::open_external, |port, secs| {
+                        let _ = port_proxy.send_event(UserEvent::OAuthListening(port, secs));
+                    }, control_rx);
                     let _ = oauth_proxy.send_event(UserEvent::OAuthDone(result));
                 });
             }
-            Event::UserEvent(UserEvent::OAuthListening(port)) => {
-                host_log!("listener callback OAuth host di 127.0.0.1:{port}/auth/callback");
-                let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some(&format!("Login Google dibuka. Listener callback Rustivity: http://127.0.0.1:{port}/auth/callback — selesaikan login di browser, lalu balik ke sini."))));
+            Event::UserEvent(UserEvent::CancelGoogleAccount) => {
+                if let Some(tx) = state.oauth_control.take() {
+                    let _ = tx.send(oauth::OAuthControl::Cancel);
+                    host_log!("OAuth host dibatalkan manual dari account manager");
+                }
+            }
+            Event::UserEvent(UserEvent::OAuthListening(port, secs)) => {
+                state.oauth_port = Some(port);
+                state.oauth_deadline = Some(Instant::now() + Duration::from_secs(secs));
+                host_log!("listener callback OAuth host di 127.0.0.1:{port}/callback hidup {secs} detik");
+                let _ = webview.load_html(&splash::picker_html_oauth(&account_cards(&state), None, oauth_status(&state)));
             }
             Event::UserEvent(UserEvent::OAuthDone(result)) => {
                 state.oauth_running = false;
+                state.oauth_port = None;
+                state.oauth_deadline = None;
+                state.oauth_control = None;
                 match result {
                     Ok(account) => {
                         let profile = match state.store.ensure_account(&account.email, "") {
@@ -2819,24 +2880,65 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::AuthCallback(url)) => {
-                // Teruskan GET ke listener callback core lokal.
                 // Query/state/code tidak disimpan dan tidak di-log.
-                let result = forward_auth_callback(&url);
-                match &result {
-                    Ok(status) => {
-                        host_log!("callback localhost diteruskan ke core: HTTP {status}");
-                        win::message_box(
-                            "Rustivity — callback terkirim",
-                            &format!("URL callback sudah diteruskan ke core lokal (HTTP {status}).\n\nKembali ke Rustivity; login harusnya lanjut. Kalau masih di layar login, tunggu sebentar lalu klik Continue bila muncul."),
-                        );
-                    }
+                // Sesi OAuth host aktif: callback manual ke handler
+                // OAuth host, BUKAN listener core (bug v0.4.9).
+                let parsed = parse_auth_callback(&url);
+                match parsed {
                     Err(e) => {
-                        host_log!("callback localhost gagal diteruskan: {e}");
-                        win::message_box(
-                            "Rustivity — callback gagal",
-                            &format!("Callback tidak bisa diteruskan: {e}\n\nPastikan URL-nya persis dari Chrome, bentuknya http://localhost:<port>/auth/callback?... dan Rustivity masih di layar login (core yang menunggu login belum di-restart)."),
-                        );
+                        host_log!("callback manual ditolak: {e}");
+                        win::message_box("Rustivity — callback gagal", &format!("URL callback tidak valid: {e}"));
                     }
+                    Ok((url_port, _)) => match callback_route(state.oauth_port.filter(|_| state.oauth_running), url_port) {
+                        CallbackRoute::OAuthHost => {
+                            let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                            let sent = state.oauth_control.as_ref().map(|tx| {
+                                tx.send(oauth::OAuthControl::ManualCallback(url.clone(), reply_tx))
+                            });
+                            match sent {
+                                Some(Ok(())) => match reply_rx.recv_timeout(Duration::from_secs(3)) {
+                                    Ok(Ok(())) => {
+                                        host_log!("callback manual diterima handler OAuth host port {url_port}");
+                                        win::message_box("Rustivity — callback terkirim", "URL callback diterima handler OAuth host Rustivity (bukan core). Akun sedang disimpan; tunggu account manager ter-update.");
+                                    }
+                                    Ok(Err(e)) => {
+                                        host_log!("callback manual ditolak handler OAuth host: {e}");
+                                        win::message_box("Rustivity — callback gagal", &format!("Handler OAuth host menolak callback ini: {e}\n\nListener OAuth host masih hidup; tempel URL callback dari sesi login yang sedang berjalan."));
+                                    }
+                                    Err(_) => {
+                                        win::message_box("Rustivity — callback gagal", "Listener OAuth host tidak membalas (mungkin sudah timeout/batal). Klik OAuth host lagi untuk sesi baru.");
+                                    }
+                                },
+                                _ => {
+                                    host_log!("callback manual gagal: listener OAuth host sudah tutup");
+                                    win::message_box("Rustivity — callback gagal", "Listener OAuth host sudah tutup (timeout 10 menit, dibatalkan, atau login sudah selesai). Klik OAuth host lagi untuk sesi baru, lalu tempel callback dari sesi itu.");
+                                }
+                            }
+                        }
+                        CallbackRoute::OAuthPortMismatch(host_port) => {
+                            host_log!("callback manual port {url_port} beda dari listener OAuth host port {host_port}");
+                            win::message_box("Rustivity — callback gagal", &format!("URL callback itu port {url_port}, sedangkan listener OAuth host yang sedang berjalan port {host_port}. Itu callback sesi lama — selesaikan login di Chrome dari sesi sekarang, atau tempel URL dengan port {host_port}. Callback tidak diteruskan ke core."));
+                        }
+                        CallbackRoute::Core => {
+                            let result = forward_auth_callback(&url);
+                            match &result {
+                                Ok(status) => {
+                                    host_log!("callback localhost diteruskan ke core: HTTP {status}");
+                                    win::message_box(
+                                        "Rustivity — callback terkirim",
+                                        &format!("URL callback sudah diteruskan ke listener core lokal (HTTP {status}).\n\nKembali ke Rustivity; login harusnya lanjut. Kalau masih di layar login, tunggu sebentar lalu klik Continue bila muncul."),
+                                    );
+                                }
+                                Err(e) => {
+                                    host_log!("callback localhost gagal diteruskan ke core: {e}");
+                                    win::message_box(
+                                        "Rustivity — callback gagal",
+                                        &format!("Callback tidak bisa diteruskan ke listener core: {e}\n\nPastikan URL-nya persis dari Chrome dan Rustivity masih di layar login core (core yang menunggu login belum di-restart). Ini bukan listener OAuth host — sesi OAuth host tidak sedang berjalan."),
+                                    );
+                                }
+                            }
+                        }
+                    },
                 }
             }
             Event::UserEvent(UserEvent::RpcModel(model)) => {
@@ -3202,6 +3304,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_manual_routing_host_vs_core() {
+        assert_eq!(callback_route(Some(2097), 2097), CallbackRoute::OAuthHost);
+        assert_eq!(
+            callback_route(Some(2097), 47095),
+            CallbackRoute::OAuthPortMismatch(2097)
+        );
+        assert_eq!(callback_route(None, 47095), CallbackRoute::Core);
+    }
 
     #[test]
     fn auth_callback_validation_strict() {

@@ -16,12 +16,25 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_CLIENT_ID: &str =
     "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 pub const SCOPES: &str = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs openid";
 pub const CALLBACK_PATH: &str = "/callback";
+/// Listener OAuth host hidup 10 menit penuh (bukan cepat tutup):
+/// user butuh waktu login/consent di Chrome, dan callback manual
+/// masih bisa ditempel selama jendela ini.
+pub const LISTENER_TIMEOUT_SECS: u64 = 600;
+
+/// Kontrol sesi OAuth host dari account manager.
+pub enum OAuthControl {
+    /// URL callback ditempel manual; diteruskan ke handler OAuth
+    /// host ini (BUKAN listener core). Balasan Ok = code diterima.
+    ManualCallback(String, Sender<Result<(), String>>),
+    Cancel,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OAuthAccount {
@@ -176,6 +189,130 @@ pub fn parse_callback_request(request: &str, expected_state: &str) -> Result<Str
     Ok(code)
 }
 
+/// Error callback hanya fatal bila Google benar-benar menolak
+/// (error=...) dengan state sesi ini. Request lain (favicon,
+/// preconnect Chrome, callback basi state beda) TIDAK boleh
+/// membunuh listener — itu akar listener cepat tutup v0.4.9.
+pub fn callback_error_is_fatal(request: &str, expected_state: &str) -> bool {
+    let Some(target) = request
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+    else {
+        return false;
+    };
+    let Some((path, query)) = target.split_once('?') else {
+        return false;
+    };
+    if path != CALLBACK_PATH {
+        return false;
+    }
+    let mut state_ok = false;
+    let mut has_error = false;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        match k {
+            "state" => state_ok = percent_decode(v) == expected_state,
+            "error" => has_error = !percent_decode(v).is_empty(),
+            _ => {}
+        }
+    }
+    state_ok && has_error
+}
+
+/// Parse URL callback manual (http://127.0.0.1:<port>/callback?...)
+/// jadi code. Port dicocokkan pemanggil dengan port listener host.
+pub fn parse_manual_callback_url(raw: &str, expected_state: &str) -> Result<String, String> {
+    let rest = raw
+        .trim()
+        .strip_prefix("http://")
+        .ok_or("URL callback OAuth host harus diawali http://")?;
+    let (_authority, path_query) = rest
+        .split_once('/')
+        .ok_or("path callback OAuth host tidak ada")?;
+    parse_callback_request(
+        &format!("GET /{path_query} HTTP/1.1\r\n\r\n"),
+        expected_state,
+    )
+}
+
+/// Tunggu code callback di listener host sampai timeout/batal.
+/// Request buruk diabaikan (listener tetap hidup); callback manual
+/// lewat channel diterima setara callback browser.
+pub fn wait_for_code(
+    listener: &TcpListener,
+    state: &str,
+    control: &Receiver<OAuthControl>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "login Google timeout {} menit; listener OAuth host ditutup. Klik OAuth host lagi untuk sesi baru",
+                timeout.as_secs() / 60
+            ));
+        }
+        match control.try_recv() {
+            Ok(OAuthControl::Cancel) => {
+                return Err("login Google dibatalkan; listener OAuth host ditutup".into());
+            }
+            Ok(OAuthControl::ManualCallback(url, reply)) => {
+                match parse_manual_callback_url(&url, state) {
+                    Ok(code) => {
+                        let _ = reply.send(Ok(()));
+                        return Ok(code);
+                    }
+                    Err(e) => {
+                        // Callback manual salah/basi tidak membunuh
+                        // listener; user masih bisa tempel yang benar.
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                return Err("listener OAuth host ditutup (sesi berakhir)".into());
+            }
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = [0u8; 16384];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                match parse_callback_request(&request, state) {
+                    Ok(code) => {
+                        let page = "<!doctype html><title>Rustivity</title><body style=\"font-family:system-ui;background:#160708;color:#fff7f2;text-align:center;padding:48px\"><h1>Login diterima</h1><p>Balik ke Rustivity, akunmu sedang disimpan.</p></body>";
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            page.len(),
+                            page
+                        );
+                        return Ok(code);
+                    }
+                    Err(e) => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        if callback_error_is_fatal(&request, state) {
+                            return Err(e);
+                        }
+                        // Selain penolakan Google ber-state sama:
+                        // abaikan, listener tetap hidup.
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("listener OAuth host gagal: {e}")),
+        }
+    }
+}
+
 fn json_string(raw: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
     let pos = raw.find(&needle)?;
@@ -290,12 +427,14 @@ fn fetch_email(access_token: &str) -> Result<String, String> {
 }
 
 /// Jalankan add account OAuth host. `open_url` membuka browser
-/// default. Listener loopback sekali pakai, timeout 5 menit.
+/// default. Listener loopback hidup LISTENER_TIMEOUT_SECS (10
+/// menit) atau sampai batal manual lewat channel kontrol.
 pub fn add_account_google(
     client_id: &str,
     client_secret: &str,
     open_url: impl Fn(&str) -> bool,
-    on_listening: impl Fn(u16),
+    on_listening: impl Fn(u16, u64),
+    control: Receiver<OAuthControl>,
 ) -> Result<OAuthAccount, String> {
     let client_id = if client_id.trim().is_empty() {
         DEFAULT_CLIENT_ID
@@ -303,15 +442,15 @@ pub fn add_account_google(
         client_id.trim()
     };
     let listener = TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|e| format!("listener callback lokal gagal: {e}"))?;
+        .map_err(|e| format!("listener OAuth host lokal gagal: {e}"))?;
     listener
         .set_nonblocking(true)
-        .map_err(|e| format!("listener callback gagal: {e}"))?;
+        .map_err(|e| format!("listener OAuth host gagal: {e}"))?;
     let port = listener
         .local_addr()
-        .map_err(|e| format!("port callback tidak diketahui: {e}"))?
+        .map_err(|e| format!("port callback OAuth host tidak diketahui: {e}"))?
         .port();
-    on_listening(port);
+    on_listening(port, LISTENER_TIMEOUT_SECS);
     let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
     let state = random_token("state");
     let verifier = random_token("verifier");
@@ -319,45 +458,12 @@ pub fn add_account_google(
     if !open_url(&url) {
         return Err("browser default tidak bisa dibuka untuk login Google".into());
     }
-    let deadline = Instant::now() + Duration::from_secs(300);
-    let code = loop {
-        if Instant::now() > deadline {
-            return Err("login Google timeout 5 menit; klik Tambah akun Google lagi".into());
-        }
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                match parse_callback_request(&request, &state) {
-                    Ok(code) => {
-                        let page = "<!doctype html><title>Rustivity</title><body style=\"font-family:system-ui;background:#160708;color:#fff7f2;text-align:center;padding:48px\"><h1>Login diterima</h1><p>Balik ke Rustivity, akunmu sedang disimpan.</p></body>";
-                        let _ = write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            page.len(),
-                            page
-                        );
-                        break code;
-                    }
-                    Err(e) => {
-                        let _ = write!(
-                            stream,
-                            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        );
-                        if request.contains(CALLBACK_PATH) {
-                            return Err(e);
-                        }
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            Err(e) => return Err(format!("listener callback gagal: {e}")),
-        }
-    };
+    let code = wait_for_code(
+        &listener,
+        &state,
+        &control,
+        Duration::from_secs(LISTENER_TIMEOUT_SECS),
+    )?;
     let mut account = exchange_code(client_id, client_secret, &code, &verifier, &redirect_uri)?;
     account.email = fetch_email(&account.access_token)?;
     Ok(account)
@@ -540,6 +646,72 @@ mod tests {
             "abc"
         )
         .is_err());
+    }
+
+    #[test]
+    fn listener_survives_bad_request_then_manual_callback() {
+        use std::io::Write as _;
+        use std::sync::mpsc;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            wait_for_code(&listener, "state-dummy", &rx, Duration::from_secs(10))
+        });
+        // Request buruk (favicon) tidak boleh membunuh listener.
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = s.write_all(b"GET /favicon.ico HTTP/1.1\r\n\r\n");
+        drop(s);
+        std::thread::sleep(Duration::from_millis(200));
+        // Callback manual salah state ditolak tapi listener hidup.
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(OAuthControl::ManualCallback(
+            format!("http://127.0.0.1:{port}/callback?code=dummy&state=beda"),
+            reply_tx,
+        ))
+        .unwrap();
+        assert!(reply_rx.recv().unwrap().is_err());
+        // Callback manual benar diterima handler host.
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(OAuthControl::ManualCallback(
+            format!("http://127.0.0.1:{port}/callback?code=dummy%2Fcode&state=state-dummy"),
+            reply_tx,
+        ))
+        .unwrap();
+        assert!(reply_rx.recv().unwrap().is_ok());
+        assert_eq!(waiter.join().unwrap().unwrap(), "dummy/code");
+    }
+
+    #[test]
+    fn listener_cancel_and_timeout() {
+        use std::sync::mpsc;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(OAuthControl::Cancel).unwrap();
+        let err = wait_for_code(&listener, "s", &rx, Duration::from_secs(10)).unwrap_err();
+        assert!(err.contains("dibatalkan"));
+        let (_tx2, rx2) = mpsc::channel::<OAuthControl>();
+        let err = wait_for_code(&listener, "s", &rx2, Duration::from_millis(50)).unwrap_err();
+        assert!(err.contains("timeout"));
+        assert_eq!(LISTENER_TIMEOUT_SECS, 600);
+    }
+
+    #[test]
+    fn callback_error_fatal_only_google_reject_same_state() {
+        assert!(callback_error_is_fatal(
+            "GET /callback?error=access_denied&state=abc HTTP/1.1\r\n\r\n",
+            "abc"
+        ));
+        assert!(!callback_error_is_fatal(
+            "GET /callback?error=access_denied&state=beda HTTP/1.1\r\n\r\n",
+            "abc"
+        ));
+        assert!(!callback_error_is_fatal(
+            "GET /favicon.ico HTTP/1.1\r\n\r\n",
+            "abc"
+        ));
     }
 
     fn dummy_grant(expiry_epoch: i64) -> crate::credstore::Grant {
