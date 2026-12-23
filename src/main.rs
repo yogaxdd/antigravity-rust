@@ -478,13 +478,35 @@ fn account_cards(state: &HostState) -> Vec<profile::AccountCard> {
         &state.data_dir,
         real_home().as_deref(),
     );
-    // UI signed_in menang atas vault kosong, kecuali akun baru
-    // yang masih menunggu login: signed-in lama tidak menandai.
-    if state.ui_signed_in && !state.awaiting_login {
-        for card in &mut cards {
-            if card.profile.slug == state.current.slug {
-                card.login = profile::LoginStatus::LoggedIn;
+    for card in &mut cards {
+        // Email kartu dari vault / UI signed-in bila profil kosong
+        // (akun manual login resmi: email tidak tampil bug LOQ).
+        if card.profile.email.is_empty() {
+            if card.profile.slug == state.current.slug
+                && state.ui_signed_in
+                && !state.signed_in_email.is_empty()
+            {
+                card.profile.email = state.signed_in_email.clone();
+            } else if let Some(account) = vault::vault_path(&state.data_dir, &card.profile.slug)
+                .and_then(|path| vault::load_account_vault(&path, vault::dpapi_decrypt).ok())
+            {
+                if !account.email.is_empty() {
+                    card.profile.email = account.email;
+                }
             }
+        }
+        // Badge Sudah login wajib vault ber-refresh_token, kecuali
+        // akun current yang UI-nya memang signed-in sekarang.
+        let current_signed_in =
+            card.profile.slug == state.current.slug && state.ui_signed_in && !state.awaiting_login;
+        if card.login == profile::LoginStatus::LoggedIn
+            && !current_signed_in
+            && !vault::vault_has_refresh(&state.data_dir, &card.profile.slug, vault::dpapi_decrypt)
+        {
+            card.login = profile::LoginStatus::NotLoggedIn;
+        }
+        if current_signed_in {
+            card.login = profile::LoginStatus::LoggedIn;
         }
     }
     cards
@@ -509,7 +531,7 @@ fn sync_tray_accounts(state: &HostState) {
 /// sedang terikat akun ini. Bukan kandidat home terisolasi lama.
 fn login_status_of(state: &HostState, slug: &str) -> profile::LoginStatus {
     if (slug == state.current.slug && state.ui_signed_in && !state.awaiting_login)
-        || vault::vault_exists(&state.data_dir, slug)
+        || vault::vault_has_refresh(&state.data_dir, slug, vault::dpapi_decrypt)
         || (slug == state.token_owner
             && !state.awaiting_login
             && real_home()
@@ -887,30 +909,28 @@ impl HostState {
         };
         // Identitas store aktif wajib sama email signed-in UI;
         // beda/kosong = tolak, vault tidak tercampur.
-        match credstore::read_active_grant(&home) {
-            Ok(Some(grant))
-                if !grant.email.is_empty()
-                    && grant.email.eq_ignore_ascii_case(&self.signed_in_email) => {}
-            Ok(_) => {
-                host_log!(
-                    "snapshot token akun {slug} dilewati: identitas store aktif tidak sama email UI"
-                );
-                return Ok(false);
-            }
-            Err(e) => {
-                host_log!("snapshot token akun {slug} dilewati: {e}");
-                return Ok(false);
-            }
-        }
         let Some(vault_file) = vault::vault_path(&self.data_dir, slug) else {
             return Err(format!("Slug akun tidak aman: {slug}"));
         };
-        let (saved, candidates) = vault::snapshot_best_token(
+        // Grant lengkap semua store; email store kosong diikat
+        // email UI, email beda ditolak di dalam helper.
+        let grant_saved = vault::snapshot_grant_with_email(
             &home,
             &vault_file,
+            &self.signed_in_email.clone(),
             vault::dpapi_encrypt,
-            vault::dpapi_decrypt,
-        )?;
+        )
+        .unwrap_or(false);
+        let (saved, candidates) = if grant_saved {
+            (true, vault::discover_token_candidates(&home))
+        } else {
+            vault::snapshot_best_token(
+                &home,
+                &vault_file,
+                vault::dpapi_encrypt,
+                vault::dpapi_decrypt,
+            )?
+        };
         // Devlog kandidat: nama file + ukuran saja, tanpa isi/path
         // lengkap user. Hanya saat berubah, snapshot berkala tidak spam.
         let summary = candidates
@@ -936,9 +956,17 @@ impl HostState {
             );
         }
         if saved {
-            if let Ok(account) = vault::load_account_vault(&vault_file, vault::dpapi_decrypt) {
+            if let Ok(mut account) = vault::load_account_vault(&vault_file, vault::dpapi_decrypt) {
+                if account.email.is_empty() && !self.signed_in_email.is_empty() {
+                    account.email = self.signed_in_email.clone();
+                    let _ = vault::save_account_vault(&vault_file, &account, vault::dpapi_encrypt);
+                }
                 if !account.email.is_empty() {
                     self.store.set_email(slug, &account.email);
+                    if slug == self.current.slug {
+                        self.current.email = account.email.clone();
+                        self.bound_email = account.email;
+                    }
                     self.save_store();
                 }
             }
@@ -952,7 +980,68 @@ impl HostState {
     /// store format benar (anti write-back karena sesudah kill),
     /// spawn sekali oleh pemanggil, verifikasi email UI sesudahnya.
     /// token_owner TIDAK berubah di sini; baru sesudah UI terbukti.
+    /// Antigravity resmi (app Electron) sedang jalan? Switch
+    /// harus berhenti SEBELUM tulis store: app resmi bisa
+    /// write-back kredensial akun lama.
+    fn official_app_running(&self) -> Option<String> {
+        let own_core_pid = self
+            .running
+            .as_ref()
+            .map(|core| core.lock().unwrap().child.id());
+        let foreign = win::foreign_antigravity_processes(
+            &win::list_processes(),
+            std::process::id(),
+            own_core_pid,
+        );
+        let apps: Vec<String> = foreign
+            .iter()
+            .filter(|p| p.exe_name.eq_ignore_ascii_case("Antigravity.exe"))
+            .map(|p| format!("{} (pid {})", p.exe_name, p.pid))
+            .collect();
+        if apps.is_empty() {
+            None
+        } else {
+            Some(apps.join(", "))
+        }
+    }
+
+    /// Rollback grant akun sebelumnya (backup switch / vault-nya)
+    /// ke semua store. Dipakai CoreRenew gagal + spawn gagal.
+    fn rollback_to(&mut self, previous: &str) -> Result<(), String> {
+        let home = real_home().ok_or("Home user tidak diketahui")?;
+        let account =
+            vault::load_account_vault(&vault::backup_path(&self.data_dir), vault::dpapi_decrypt)
+                .or_else(|_| {
+                    vault::vault_path(&self.data_dir, previous)
+                        .ok_or_else(|| "slug rollback tidak aman".to_string())
+                        .and_then(|path| vault::load_account_vault(&path, vault::dpapi_decrypt))
+                })?;
+        let grant = account
+            .to_grant()
+            .ok_or("backup grant akun sebelumnya kosong")?;
+        let (grant, _mode) = oauth::prepare_switch_grant(
+            &self.google_client_id,
+            &self.google_client_secret,
+            &grant,
+        )?;
+        credstore::apply_grant(&home, &self.data_dir, &grant, &self.ide_version)?;
+        if let Some(profile) = self.store.find(previous) {
+            self.current = profile;
+        }
+        self.token_owner = previous.to_string();
+        self.bound_email = grant.email.clone();
+        self.current.email = grant.email;
+        self.awaiting_login = false;
+        self.pending_verify_email.clear();
+        Ok(())
+    }
+
     fn prepare_token_for_current(&mut self) -> Result<(), String> {
+        if let Some(apps) = self.official_app_running() {
+            return Err(format!(
+                "Antigravity resmi masih jalan: {apps}. Switch dibatalkan sebelum store kredensial ditulis supaya sesi akun aktif tidak tertimpa. Tutup app Antigravity resmi dulu (cek system tray), lalu klik akun tujuan lagi."
+            ));
+        }
         let home = real_home()
             .ok_or_else(|| "Home user tidak diketahui (USERPROFILE kosong).".to_string())?;
         let slugs: Vec<String> = self.store.profiles.iter().map(|p| p.slug.clone()).collect();
@@ -2203,6 +2292,11 @@ fn main() {
                         host_log!("switch dibatalkan user (login belum selesai)");
                         return;
                     }
+                    if let Some(apps) = state.official_app_running() {
+                        host_log!("switch dibatalkan sebelum tulis store: Antigravity resmi jalan {apps}");
+                        let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some(&format!("Antigravity resmi masih jalan: {apps}. Switch dibatalkan sebelum store kredensial ditulis, sesi akun aktif tidak diubah. Tutup app Antigravity resmi dulu (cek system tray), lalu klik akun tujuan lagi."))));
+                        return;
+                    }
                     state.stop_core(&allowed);
                     state.current = profile;
                 state.sync_discord();
@@ -2787,6 +2881,7 @@ fn main() {
                     // memang sudah terikat email yang sama. Signed-in
                     // akun aktif tidak menyalin email ke akun tujuan.
                     if state.login_screen_seen
+                        || state.bound_email.is_empty()
                         || state.bound_email.eq_ignore_ascii_case(&email)
                     {
                         state.bound_email = email.clone();
@@ -2814,6 +2909,23 @@ fn main() {
                 state.login_screen_seen = true;
                 state.ui_signed_in = false;
                 state.signed_in_email.clear();
+                // Switch tujuan malah Welcome = CoreRenew/grant
+                // tujuan ditolak core. Jangan buang sesi akun
+                // aktif: rollback grant akun sebelumnya, berhenti
+                // di account manager dengan error jelas.
+                if !state.pending_verify_email.is_empty() {
+                    if let Some(previous) = state.pending_rollback.take() {
+                        let target_name = state.current.name.clone();
+                        host_log!("switch ke {target_name} gagal: core kembali ke layar login; rollback ke akun {previous}");
+                        state.stop_core(&allowed);
+                        let msg = match state.rollback_to(&previous) {
+                            Ok(()) => format!("Switch ke {target_name} gagal: core kembali ke layar login (grant tujuan tidak diterima/di-renew). Sesi akun sebelumnya sudah dipulihkan ke semua store, tidak dibuang. Tutup Antigravity resmi bila jalan, lalu login resmi akun tujuan sekali atau import JSON valid, baru switch lagi."),
+                            Err(e) => format!("Switch ke {target_name} gagal: core kembali ke layar login, dan rollback akun sebelumnya gagal: {e}. Cek log host; vault akun sebelumnya tidak dihapus."),
+                        };
+                        state.generation += 1;
+                        let _ = webview.load_html(&splash::picker_html(&account_cards(&state), Some(&msg)));
+                    }
+                }
             }
             Event::UserEvent(UserEvent::AuthClear(generation)) => {
                 if !auth_event_current(generation, state.generation) {

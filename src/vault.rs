@@ -47,6 +47,15 @@ pub fn active_token_candidates(real_home: &Path) -> Vec<PathBuf> {
     profile::token_file_candidates(Path::new(""), profile::DEFAULT_SLUG, Some(real_home))
 }
 
+/// Vault benar-benar punya refresh_token (badge Sudah login tidak
+/// boleh hanya dari file vault ada — bug kartu akun manual).
+pub fn vault_has_refresh(data_dir: &Path, slug: &str, decrypt: CryptFn) -> bool {
+    vault_path(data_dir, slug)
+        .and_then(|path| load_account_vault(&path, decrypt).ok())
+        .map(|a| !a.refresh_token.trim().is_empty())
+        .unwrap_or(false)
+}
+
 pub fn active_token_exists(real_home: &Path) -> bool {
     !discover_token_candidates(real_home).is_empty()
 }
@@ -188,6 +197,29 @@ pub fn snapshot_best_token(
     let account = AccountVault::from_grant(&grant);
     save_account_vault(vault_file, &account, encrypt)?;
     Ok((true, candidates))
+}
+
+/// Snapshot grant lengkap dari semua store pasti sesudah login
+/// manual; email UI mengikat grant yang email store-nya kosong.
+/// Grant email beda dari UI ditolak (anti binding tertukar).
+pub fn snapshot_grant_with_email(
+    real_home: &Path,
+    vault_file: &Path,
+    signed_in_email: &str,
+    encrypt: CryptFn,
+) -> Result<bool, String> {
+    let Some(mut grant) = crate::credstore::read_active_grant(real_home)? else {
+        return Ok(false);
+    };
+    if grant.refresh_token.trim().is_empty() {
+        return Ok(false);
+    }
+    if !grant.email.is_empty() && !grant.email.eq_ignore_ascii_case(signed_in_email) {
+        return Ok(false);
+    }
+    grant.email = signed_in_email.to_string();
+    save_account_vault(vault_file, &AccountVault::from_grant(&grant), encrypt)?;
+    Ok(true)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -752,6 +784,24 @@ pub fn dpapi_decrypt(_cipher: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vault_has_refresh_requires_refresh_token() {
+        let base =
+            std::env::temp_dir().join(format!("agyhost-vault-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let path = vault_path(&base, "akun-2").unwrap();
+        save_account_vault(&path, &AccountVault::default(), stub_encrypt).unwrap();
+        assert!(!vault_has_refresh(&base, "akun-2", stub_decrypt));
+        let a = AccountVault {
+            refresh_token: "1//dummy".into(),
+            ..Default::default()
+        };
+        save_account_vault(&path, &a, stub_encrypt).unwrap();
+        assert!(vault_has_refresh(&base, "akun-2", stub_decrypt));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     fn stub_encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
         Ok(plain.iter().map(|b| b ^ 0xA5).collect())

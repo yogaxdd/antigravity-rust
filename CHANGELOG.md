@@ -1,5 +1,21 @@
 # Changelog AgyHost
 
+## v0.4.11 — 23 Des 2026 (ZIP TEST, belum rilis)
+
+- **Akun manual login resmi tertangkap penuh**: snapshot grant
+  lengkap dari semua store sesudah signed-in (email store kosong
+  diikat email UI), email tampil di kartu akun, badge Sudah login
+  wajib vault ber-refresh_token. Switch akun Sudah login tidak
+  lagi splash "belum login".
+- **Antigravity resmi jalan = switch berhenti** sebelum store
+  kredensial ditulis, dengan instruksi tutup app resmi; sesi
+  akun aktif tidak diubah.
+- **CoreRenew/grant tujuan gagal** (core kembali Welcome):
+  rollback grant akun sebelumnya ke semua store, berhenti di
+  account manager dengan error jelas, sesi aktif tidak dibuang.
+- Termasuk fix v0.4.10 listener OAuth host 10 menit + callback
+  manual ke handler host. ZIP test saja, belum publish.
+
 ## v0.4.10 — 23 Des 2026 (ZIP TEST, belum rilis)
 
 - **Listener OAuth host tidak cepat tutup**: hidup 10 menit penuh
