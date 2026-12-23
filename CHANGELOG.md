@@ -1,5 +1,17 @@
 # Changelog AgyHost
 
+## v0.4.9 — 23 Des 2026 (ZIP TEST, belum rilis)
+
+- **Switch tidak mentok client_secret**: access vault masih segar
+  dipakai langsung tanpa refresh host; access kedaluwarsa/kosong
+  tanpa secret ditulis wrapper lengkap expiry lampau ke semua
+  store dan core resmi me-renew sendiri dari refresh_token (pola
+  agy-switcher di laporan riset). Refresh di host hanya bila
+  secret memang tersedia. Import JSON tanpa secret tidak lagi
+  gagal validasi; verifikasi email terjadi saat switch.
+- ZIP test saja; publish hanya sesudah switch dua akun terbukti
+  di LOQ.
+
 ## v0.4.8 — 22 Des 2026 (ZIP TEST, belum rilis)
 
 - **Switch account satu transaksi sesuai laporan riset**: refresh

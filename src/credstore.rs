@@ -31,11 +31,10 @@ impl Grant {
         if self.email.trim().is_empty() || !self.email.contains('@') {
             return Err("Grant akun tujuan tidak punya email valid.".into());
         }
-        if self.access_token.trim().is_empty() {
-            return Err(
-                "Access token akun tujuan kosong; refresh token dulu sebelum switch.".into(),
-            );
-        }
+        // Access kosong/kedaluwarsa boleh: wrapper lengkap ditulis ke
+        // semua store dan core resmi me-renew dari refresh_token
+        // (pola agy-switcher; Manager me-refresh di host dengan
+        // secret tertanam yang sengaja tidak ditiru).
         if self.refresh_token.trim().is_empty() {
             return Err("Refresh token akun tujuan kosong.".into());
         }

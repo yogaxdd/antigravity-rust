@@ -1000,15 +1000,23 @@ impl HostState {
                     "Vault akun {target} tidak terikat email; import ulang JSON email+refresh_token yang valid."
                 ));
             }
-            // Refresh dulu: access segar, email terverifikasi userinfo.
-            let fresh =
-                oauth::refresh_grant(&self.google_client_id, &self.google_client_secret, &grant)?;
-            // Simpan grant segar (refresh bisa berotasi) ke vault.
-            let mut saved = vault::AccountVault::from_grant(&fresh);
-            if saved.project_id.is_empty() {
-                saved.project_id = account.project_id.clone();
+            // Access segar dipakai langsung; kedaluwarsa tanpa
+            // secret ditulis wrapper expiry lampau dan core resmi
+            // me-renew sendiri. Switch tidak mentok client_secret.
+            let (fresh, mode) = oauth::prepare_switch_grant(
+                &self.google_client_id,
+                &self.google_client_secret,
+                &grant,
+            )?;
+            host_log!("switch {target}: mode grant {mode:?} (nilai token tidak dicatat)");
+            if mode == oauth::SwitchGrantMode::HostRefresh {
+                // Simpan grant segar (refresh bisa berotasi) ke vault.
+                let mut saved = vault::AccountVault::from_grant(&fresh);
+                if saved.project_id.is_empty() {
+                    saved.project_id = account.project_id.clone();
+                }
+                vault::save_account_vault(&vault_file, &saved, vault::dpapi_encrypt)?;
             }
-            vault::save_account_vault(&vault_file, &saved, vault::dpapi_encrypt)?;
             let report = credstore::apply_grant(&home, &self.data_dir, &fresh, &self.ide_version)?;
             host_log!(
                 "switch {target}: store ditulis [{}], backup [{}]{}",
@@ -2048,11 +2056,12 @@ fn main() {
                                     .ok_or_else(|| "backup grant kosong".to_string())
                             })
                             .and_then(|grant| {
-                                oauth::refresh_grant(
+                                oauth::prepare_switch_grant(
                                     &state.google_client_id,
                                     &state.google_client_secret,
                                     &grant,
                                 )
+                                .map(|(grant, _mode)| grant)
                             })
                             .and_then(|grant| {
                                 credstore::apply_grant(
@@ -2535,10 +2544,10 @@ fn main() {
                     failures.len()
                 );
                 let notice = if failures.is_empty() {
-                    format!("{imported} akun terimport tervalidasi ke vault. Klik akunnya untuk switch (core di-restart sekali, project tetap sama).")
+                    format!("{imported} akun terimport ke vault. Klik akunnya untuk switch (core di-restart sekali, project tetap sama).")
                 } else {
                     format!(
-                        "{imported} akun terimport tervalidasi, {} gagal: {}",
+                        "{imported} akun terimport, {} gagal: {}",
                         failures.len(),
                         failures.join(" | ")
                     )

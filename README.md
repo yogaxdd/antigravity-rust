@@ -473,13 +473,14 @@ dibackup ke `%LOCALAPPDATA%\AgyHost\session-backup\<epoch>` dan
 nama file-nya tercatat di log host. Vault token akun lama aman.
 
 
-## Tambah akun & switch account (v0.4.8 test)
+## Tambah akun & switch account (v0.4.9 test)
 
 Jalur utama tambah akun: **Tambah akun manual** di account manager
 (Ctrl+Shift+A) masuk layar login resmi core, sesudah login token
 tersimpan ke vault DPAPI; atau **import JSON** Rustivity/Tools/
-Manager/9router yang divalidasi refresh+userinfo. Switch akun =
-refresh grant tujuan, core dimatikan, semua store kredensial
+Manager/9router. Switch akun = access segar dipakai langsung,
+access kedaluwarsa ditulis wrapper expiry lampau dan core resmi
+me-renew sendiri (tidak perlu client_secret), core dimatikan, semua store kredensial
 (keyring legacy+unified, file jetski wrapper, oauth_creds,
 google_accounts, state.vscdb, onboarding app_storage) ditulis
 format benar dengan backup, core spawn sekali, email UI
@@ -490,10 +491,8 @@ manager dengan konfirmasi: consent screen bilang Antigravity tapi
 penerima token Rustivity, risiko anti-abuse/ToS sedang-tinggi.
 Bukan jalur default.
 
-Bila tukar code ke token ditolak Google soal client_secret, isi
-`google_client_secret` (dan opsional `google_client_id`) di
-`%LOCALAPPDATA%\AgyHost\settings.json` dari OAuth client milikmu,
-atau env `AGY_GOOGLE_CLIENT_SECRET`. Import/export JSON email +
+Switch/import tidak butuh client_secret. Secret opsional hanya
+untuk OAuth host eksperimental di atas. Import/export JSON email +
 refresh_token tetap tersedia. Switch yang modelnya tidak siap
 ("No Model Selected") berhenti sesudah maksimal 1 restart otomatis
 di account manager, tidak looping.

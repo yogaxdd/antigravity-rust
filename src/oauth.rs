@@ -400,7 +400,7 @@ pub fn refresh_grant(
     if let Some(err) = json_string(&body, "error") {
         let desc = json_string(&body, "error_description").unwrap_or_default();
         return Err(format!(
-            "refresh token akun tujuan ditolak Google ({err} {desc}). Token bisa sudah dicabut/expired, atau client_secret belum diisi di settings.json AgyHost (google_client_secret dari OAuth client milikmu). Switch dibatalkan, akun lama tidak diubah."
+            "refresh token akun tujuan ditolak Google ({err} {desc}). Token bisa sudah dicabut/expired atau secret tidak cocok. Switch dibatalkan, akun lama tidak diubah."
         ));
     }
     let access = json_string(&body, "access_token")
@@ -423,6 +423,61 @@ pub fn refresh_grant(
     Ok(fresh)
 }
 
+/// Cara grant tujuan disiapkan sebelum switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchGrantMode {
+    /// Access vault masih segar: pakai langsung, tanpa refresh host.
+    Fresh,
+    /// Access kedaluwarsa + secret tersedia: refresh di host.
+    HostRefresh,
+    /// Access kedaluwarsa/kosong tanpa secret: tulis wrapper lengkap
+    /// expiry lampau ke semua store, core resmi me-renew sendiri
+    /// dari refresh_token. Switch tidak mentok client_secret.
+    CoreRenew,
+}
+
+pub fn switch_grant_mode(
+    grant: &crate::credstore::Grant,
+    secret: &str,
+    now: i64,
+) -> SwitchGrantMode {
+    if grant.is_fresh(now) {
+        SwitchGrantMode::Fresh
+    } else if !secret.trim().is_empty() {
+        SwitchGrantMode::HostRefresh
+    } else {
+        SwitchGrantMode::CoreRenew
+    }
+}
+
+/// Siapkan grant switch tanpa mewajibkan client_secret settings.
+/// Bukti laporan riset: agy-switcher menyalin wrapper asli apa
+/// adanya dan mengandalkan core me-renew dari refresh token;
+/// Manager me-refresh di host hanya karena secret-nya tertanam.
+pub fn prepare_switch_grant(
+    client_id: &str,
+    client_secret: &str,
+    grant: &crate::credstore::Grant,
+) -> Result<(crate::credstore::Grant, SwitchGrantMode), String> {
+    let now = now_epoch();
+    match switch_grant_mode(grant, client_secret, now) {
+        SwitchGrantMode::Fresh => Ok((grant.clone(), SwitchGrantMode::Fresh)),
+        SwitchGrantMode::HostRefresh => Ok((
+            refresh_grant(client_id, client_secret, grant)?,
+            SwitchGrantMode::HostRefresh,
+        )),
+        SwitchGrantMode::CoreRenew => {
+            let mut g = grant.clone();
+            // Expiry lampau memaksa core renew; access lama (bila
+            // ada) dipertahankan apa adanya seperti byte asli.
+            if g.expiry_epoch <= 0 || g.expiry_epoch > now - 60 {
+                g.expiry_epoch = now - 60;
+            }
+            Ok((g, SwitchGrantMode::CoreRenew))
+        }
+    }
+}
+
 /// Validasi import: refresh token -> access segar + userinfo email
 /// asli (pola Manager). Akun invalid = Err, bukan terimport bohong.
 pub fn validate_import_account(
@@ -440,6 +495,11 @@ pub fn validate_import_account(
         let mut g = grant.clone();
         g.email = email;
         g
+    } else if client_secret.trim().is_empty() {
+        // Tanpa secret host tidak bisa validasi refresh; simpan apa
+        // adanya, core me-renew + verifikasi email saat switch.
+        // Import tidak lagi gagal client_secret.
+        grant.clone()
     } else {
         refresh_grant(client_id, client_secret, &grant)?
     };
@@ -480,5 +540,50 @@ mod tests {
             "abc"
         )
         .is_err());
+    }
+
+    fn dummy_grant(expiry_epoch: i64) -> crate::credstore::Grant {
+        crate::credstore::Grant {
+            email: "dummy@example.com".into(),
+            access_token: "access-dummy".into(),
+            refresh_token: "1//refresh-dummy".into(),
+            id_token: None,
+            expiry_epoch,
+            project_id: None,
+        }
+    }
+
+    #[test]
+    fn switch_mode_fresh_tanpa_refresh() {
+        let now = 1_800_000_000;
+        assert_eq!(
+            switch_grant_mode(&dummy_grant(now + 3600), "", now),
+            SwitchGrantMode::Fresh
+        );
+    }
+
+    #[test]
+    fn switch_mode_expired_tanpa_secret_core_renew() {
+        let now = 1_800_000_000;
+        assert_eq!(
+            switch_grant_mode(&dummy_grant(now - 3600), "", now),
+            SwitchGrantMode::CoreRenew
+        );
+        assert_eq!(
+            switch_grant_mode(&dummy_grant(now - 3600), "secret-dummy", now),
+            SwitchGrantMode::HostRefresh
+        );
+    }
+
+    #[test]
+    fn prepare_core_renew_expiry_lampau_tanpa_secret() {
+        let mut grant = dummy_grant(0);
+        grant.access_token.clear();
+        let (prepared, mode) = prepare_switch_grant("", "", &grant).unwrap();
+        assert_eq!(mode, SwitchGrantMode::CoreRenew);
+        assert!(prepared.expiry_epoch > 0);
+        assert!(prepared.expiry_epoch < now_epoch());
+        assert_eq!(prepared.refresh_token, grant.refresh_token);
+        assert!(prepared.validate().is_ok());
     }
 }
