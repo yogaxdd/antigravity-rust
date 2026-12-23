@@ -1,5 +1,36 @@
 # Changelog AgyHost
 
+## v0.4.12 — 23 Des 2026 (ZIP TEST, belum rilis)
+
+- **Callback proxy host persisten sesi login core**: listener host
+  hidup 10 menit melewati refresh account manager/restart core,
+  menerima callback manual maupun refresh halaman callback Chrome
+  sesudah listener core mati, antrean path+query terenkripsi di
+  memori saja, diteruskan ke listener core terbaru saat core siap.
+  Countdown tampil di account manager. Code/state tidak di-log.
+- **Kartu akun manual tidak hilang**: profiles.json merge anti-store
+  basi + backup/fallback + verifikasi baca-balik + tombstone hapus;
+  rekonsiliasi kartu dari vault persisten saat startup/refresh.
+- **Tambah akun manual tidak masuk akun utama lagi**: akar bug
+  state.vscdb/app_storage tidak ikut dibersihkan. Sekarang
+  deep-clear SEMUA store (file token, CredMan legacy+unified,
+  kunci auth state.vscdb, onboarding app_storage, sesi/storage)
+  + verifikasi identitas kosong sebelum spawn, wajib Welcome +
+  email kartu kosong, hasil login wajib beda dari akun sebelumnya
+  dan tidak duplikat kartu lain atau berhenti + rollback. Log
+  diagnostik fingerprint email per store (tanpa email/token utuh).
+  Vault lama slug profil baru dibackup, tidak diinjeksi diam-diam.
+- **Tambah akun Google (auto OAuth)**: klik tombol, listener host
+  persisten 10 menit, callback localhost otomatis, tukar code,
+  email userinfo, kartu/profil + vault dibuat otomatis, langsung
+  switch token. Client secret TIDAK di-hardcode repo publik:
+  runtime dari settings/env user atau instalasi resmi Antigravity
+  milik user (memori saja, tidak dicatat). Risiko impersonation
+  client Antigravity/anti-abuse/ToS sedang-tinggi, konfirmasi dulu.
+- Test dummy: callback proxy refresh/restart listener, kartu
+  persisten/rekonsiliasi vault, dua akun deep-clear semua store,
+  auto OAuth callback -> profil+vault. ZIP test saja, belum publish.
+
 ## v0.4.11 — 23 Des 2026 (ZIP TEST, belum rilis)
 
 - **Akun manual login resmi tertangkap penuh**: snapshot grant

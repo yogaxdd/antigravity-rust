@@ -665,6 +665,107 @@ pub fn delete_vault(data_dir: &Path, slug: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Auto OAuth: hasil callback (email userinfo + token) langsung
+/// jadi kartu/profil + vault terenkripsi, tanpa input manual.
+/// Email yang sudah ada memakai profilnya (tidak duplikat).
+#[allow(clippy::too_many_arguments)]
+pub fn save_oauth_account_profile(
+    store: &mut profile::ProfileStore,
+    data_dir: &Path,
+    email: &str,
+    refresh_token: &str,
+    access_token: &str,
+    id_token: Option<&str>,
+    expiry_epoch: i64,
+    encrypt: CryptFn,
+) -> Result<profile::Profile, String> {
+    if !email.contains('@') {
+        return Err("Email hasil OAuth tidak valid.".into());
+    }
+    if refresh_token.trim().is_empty() {
+        return Err("Refresh token hasil OAuth kosong.".into());
+    }
+    let profile = store.ensure_account(email, "")?;
+    let vault_file = vault_path(data_dir, &profile.slug)
+        .ok_or_else(|| format!("Slug akun tidak aman: {}", profile.slug))?;
+    save_account_vault(
+        &vault_file,
+        &AccountVault {
+            email: email.to_string(),
+            refresh_token: refresh_token.to_string(),
+            access_token: access_token.to_string(),
+            id_token: id_token.map(|v| v.to_string()).unwrap_or_default(),
+            expiry_epoch,
+            ..Default::default()
+        },
+        encrypt,
+    )?;
+    store.set_email(&profile.slug, email);
+    Ok(profile::Profile {
+        email: email.to_string(),
+        ..profile
+    })
+}
+
+/// Rekonsiliasi kartu akun dari vault persisten: vault slug yang
+/// tidak ada di profiles.json (kartu hilang sesudah refresh/
+/// restart host) dibuatkan profil lagi dari email vault. Slug
+/// tombstone terhapus dihormati. Mengembalikan slug yang dipulihkan.
+pub fn reconcile_vault_profiles(
+    data_dir: &Path,
+    store: &mut profile::ProfileStore,
+    decrypt: CryptFn,
+) -> Vec<String> {
+    let mut restored = Vec::new();
+    let Ok(entries) = std::fs::read_dir(tokens_root(data_dir)) else {
+        return restored;
+    };
+    let mut slugs: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.strip_suffix(".bin").map(|s| s.to_string())
+        })
+        .filter(|slug| {
+            slug != profile::DEFAULT_SLUG
+                && !slug.starts_with('.')
+                && profile::validate_slug(slug).is_ok()
+                && !store.deleted_slugs.contains(slug)
+        })
+        .collect();
+    slugs.sort();
+    for slug in slugs {
+        let Some(path) = vault_path(data_dir, &slug) else {
+            continue;
+        };
+        let account = load_account_vault(&path, decrypt).unwrap_or_default();
+        match store.profiles.iter_mut().find(|p| p.slug == slug) {
+            Some(existing) => {
+                if existing.email.is_empty() && !account.email.is_empty() {
+                    existing.email = account.email.clone();
+                    restored.push(slug);
+                }
+            }
+            None => {
+                let name = if !account.email.is_empty() {
+                    account.email.split('@').next().unwrap_or(&slug).to_string()
+                } else {
+                    slug.clone()
+                };
+                store.profiles.push(profile::Profile {
+                    slug: slug.clone(),
+                    name,
+                    email: account.email.clone(),
+                    created_at: profile::now_epoch(),
+                    last_used_at: 0,
+                });
+                restored.push(slug);
+            }
+        }
+    }
+    restored
+}
+
 /// Migrasi profil lama: token di home terisolasi profil tambahan
 /// diimpor ke vault bila vault-nya belum ada. Folder profil lama
 /// TIDAK dihapus. Mengembalikan slug yang termigrasi.
@@ -816,6 +917,35 @@ mod tests {
             std::process::id(),
             profile::now_epoch()
         ))
+    }
+
+    #[test]
+    fn reconcile_restores_manual_card_from_vault() {
+        let base = temp_base("reconcile");
+        let data = base.join("data");
+        let path = vault_path(&data, "2").unwrap();
+        save_account_vault(
+            &path,
+            &AccountVault {
+                email: "kedua@example.com".into(),
+                refresh_token: "1//dummy".into(),
+                ..Default::default()
+            },
+            stub_encrypt,
+        )
+        .unwrap();
+        // profiles.json kehilangan kartu akun manual: vault memulihkan.
+        let mut store = profile::ProfileStore::default();
+        let restored = reconcile_vault_profiles(&data, &mut store, stub_decrypt);
+        assert_eq!(restored, vec!["2".to_string()]);
+        assert_eq!(store.profiles.len(), 1);
+        assert_eq!(store.profiles[0].email, "kedua@example.com");
+        // Tombstone hapus dihormati: kartu tidak bangkit.
+        let mut deleted = profile::ProfileStore::default();
+        deleted.deleted_slugs.push("2".into());
+        assert!(reconcile_vault_profiles(&data, &mut deleted, stub_decrypt).is_empty());
+        assert!(deleted.profiles.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

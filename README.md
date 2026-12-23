@@ -172,9 +172,11 @@ bar Chrome, tempel di panel Rustivity pojok kiri bawah layar
 login (atau kolom **Tempel URL callback localhost** di account
 manager / menu tray **Masukkan URL callback…**), lalu
 **Kirim callback** — host
-memvalidasi ketat host localhost/127.0.0.1 + path /auth/callback,
-meneruskan GET ke listener core lokal, dan tidak menyimpan atau
-mencatat URL/query-nya ke log. Jangan pindah akun di
+memvalidasi ketat host localhost/127.0.0.1 + path callback,
+meneruskan ke listener core lokal lewat callback proxy persisten
+10 menit (listener core mati = callback diantre terenkripsi di
+memori dan diteruskan ke listener core terbaru), dan tidak
+menyimpan URL/query ke disk atau mencatatnya ke log. Jangan pindah akun di
 tengah login; AgyHost akan minta konfirmasi dulu sebelum mematikan
 core profil yang belum selesai login.
 
@@ -473,29 +475,45 @@ dibackup ke `%LOCALAPPDATA%\AgyHost\session-backup\<epoch>` dan
 nama file-nya tercatat di log host. Vault token akun lama aman.
 
 
-## Tambah akun & switch account (v0.4.9 test)
+## Tambah akun & switch account (v0.4.12 test)
 
-Jalur utama tambah akun: **Tambah akun manual** di account manager
-(Ctrl+Shift+A) masuk layar login resmi core, sesudah login token
-tersimpan ke vault DPAPI; atau **import JSON** Rustivity/Tools/
-Manager/9router. Switch akun = access segar dipakai langsung,
-access kedaluwarsa ditulis wrapper expiry lampau dan core resmi
-me-renew sendiri (tidak perlu client_secret), core dimatikan, semua store kredensial
-(keyring legacy+unified, file jetski wrapper, oauth_creds,
-google_accounts, state.vscdb, onboarding app_storage) ditulis
-format benar dengan backup, core spawn sekali, email UI
-diverifikasi; project/conversation tetap sama.
+**Tambah akun manual** di account manager (Ctrl+Shift+A):
+deep-clear SEMUA store kredensial/sesi (file token, Credential
+Manager legacy+unified, kunci auth `state.vscdb`, onboarding
+`app_storage.json`, storage/sesi) dengan backup, verifikasi
+identitas kosong sebelum spawn, wajib layar Welcome + email kartu
+kosong, lalu login resmi core. Email hasil login wajib beda dari
+akun sebelumnya dan tidak duplikat kartu lain; kalau sama, proses
+berhenti dan sesi akun sebelumnya di-rollback. Sesudah login sah,
+email terikat ke kartu profil itu dan token tersimpan ke vault
+DPAPI. Log host berisi diagnostik fingerprint email per store
+(bukan email/token utuh) buat membuktikan urutannya.
 
-**OAuth host (eksperimental berisiko)** tetap ada di account
-manager dengan konfirmasi: consent screen bilang Antigravity tapi
-penerima token Rustivity, risiko anti-abuse/ToS sedang-tinggi.
-Bukan jalur default. Listener callback-nya hidup 10 menit
-(port + countdown tampil di account manager, bisa dibatalkan);
-callback yang ditempel manual selama sesi itu diteruskan ke
-handler OAuth host, bukan core.
+**Tambah akun Google (auto OAuth)**: klik tombolnya, browser
+Google dibuka, callback localhost diterima listener host otomatis
+(hidup 10 menit, countdown di account manager), code ditukar,
+email diambil dari userinfo, kartu/profil + vault dibuat otomatis,
+lalu langsung switch token — tidak perlu tempel callback manual.
+Client secret **tidak di-hardcode** di repo publik: runtime dari
+`google_client_secret` settings.json/env kamu, atau dibaca dari
+instalasi resmi Antigravity milikmu sendiri di mesinmu (hanya di
+memori, tidak disimpan/dicatat). Risiko jujur: consent screen
+bilang Antigravity tapi penerima token Rustivity
+(impersonation client Antigravity), risiko anti-abuse/ToS
+sedang-tinggi; ada konfirmasi sebelum sesi dimulai. Jalur lebih
+aman tetap tambah akun manual/import JSON.
 
-Switch/import tidak butuh client_secret. Secret opsional hanya
-untuk OAuth host eksperimental di atas. Import/export JSON email +
-refresh_token tetap tersedia. Switch yang modelnya tidak siap
-("No Model Selected") berhenti sesudah maksimal 1 restart otomatis
-di account manager, tidak looping.
+**Callback proxy login core**: bila Chrome callback
+`ERR_CONNECTION_REFUSED` sesudah refresh/restart core, host tetap
+menerima callback manual/refresh Chrome selama sesi login
+10 menit, mengantre terenkripsi di memori, dan meneruskan ke
+listener core terbaru. Kartu akun persisten: profiles.json
+merge/backup/verifikasi + rekonsiliasi dari vault, kartu manual
+tidak hilang sesudah refresh/restart host.
+
+Switch akun = access segar dipakai langsung, access kedaluwarsa
+ditulis wrapper expiry lampau dan core resmi me-renew sendiri,
+core dimatikan, semua store kredensial ditulis format benar
+dengan backup, core spawn sekali, email UI diverifikasi;
+project/conversation tetap sama. Import/export JSON email +
+refresh_token tetap tersedia.

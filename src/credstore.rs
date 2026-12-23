@@ -1349,6 +1349,212 @@ pub fn apply_grant_with(
     Ok(report)
 }
 
+/// Kunci auth di state.vscdb yang WAJIB ikut dibersihkan saat
+/// tambah akun manual. Akar bug profil 2 masuk akun utama:
+/// clear lama hanya menghapus file token + CredMan, sedangkan
+/// core 2.40+ membaca authState/userStatus/cloudcode dari
+/// state.vscdb sebagai sumber utama sehingga tetap signed-in.
+pub const STATE_DB_AUTH_KEYS: &[&str] = &[
+    "antigravityUnifiedStateSync.oauthToken",
+    "antigravityUnifiedStateSync.userStatus",
+    "antigravityUnifiedStateSync.enterprisePreferences",
+    "cloudcode.userState",
+    "agy.onboarding.lastLoginUsername",
+    "agy.onboarding.lastLoginIsGcpTos",
+    "jetski.onboarding.lastLoginUsername",
+    "jetski.onboarding.lastLoginIsGcpTos",
+    "jetskiStateSync.agentManagerInitState",
+];
+
+/// Fingerprint email untuk log diagnostik tanpa menulis email
+/// utuh: 8 hex pertama SHA-256 email lowercase.
+pub fn email_fingerprint(email: &str) -> String {
+    if email.trim().is_empty() {
+        return "kosong".to_string();
+    }
+    crate::update::sha256_hex(email.trim().to_ascii_lowercase().as_bytes())[..8].to_string()
+}
+
+/// Diagnostik identitas aktif per store: label + fingerprint
+/// email (atau "ada-tanpa-email"/"kosong"), TIDAK pernah token.
+/// Dipakai log sebelum/sesudah deep-clear tambah akun manual.
+pub fn active_identity_diagnostics(home: &Path) -> Vec<String> {
+    active_identity_diagnostics_with(home, &SystemCredStore)
+}
+
+pub fn active_identity_diagnostics_with(home: &Path, store: &dyn CredStore) -> Vec<String> {
+    let mut out = Vec::new();
+    if store.enabled() {
+        for (label, target) in [("unified", UNIFIED_TARGET), ("keyring", KEYRING_TARGET)] {
+            match store.read(target) {
+                Ok(Some(raw)) => {
+                    let email = parse_wrapper(raw.as_bytes())
+                        .map(|g| g.email)
+                        .unwrap_or_default();
+                    out.push(format!("{label}={}", email_fingerprint(&email)));
+                }
+                Ok(None) => out.push(format!("{label}=kosong")),
+                Err(_) => out.push(format!("{label}=error-baca")),
+            }
+        }
+    }
+    let jetski = home.join(".gemini").join("jetski-standalone-oauth-token");
+    match std::fs::read(&jetski) {
+        Ok(bytes) => {
+            let email = parse_wrapper(&bytes).map(|g| g.email).unwrap_or_default();
+            out.push(format!("jetski={}", email_fingerprint(&email)));
+        }
+        Err(_) => out.push("jetski=kosong".to_string()),
+    }
+    let accounts = home.join(".gemini").join("google_accounts.json");
+    let active = std::fs::read_to_string(&accounts)
+        .ok()
+        .and_then(|raw| crate::storage::parse_json(&raw).ok())
+        .and_then(|v| json_str(&v, "active"))
+        .unwrap_or_default();
+    out.push(format!("google_accounts={}", email_fingerprint(&active)));
+    for path in state_db_paths(home) {
+        match sqlite::Db::open(&path) {
+            Ok(conn) => {
+                let present: Vec<&str> = STATE_DB_AUTH_KEYS
+                    .iter()
+                    .copied()
+                    .filter(|key| conn.get(key).is_some())
+                    .collect();
+                out.push(format!(
+                    "state.vscdb-auth-keys={}",
+                    if present.is_empty() {
+                        "kosong".to_string()
+                    } else {
+                        present.join("+")
+                    }
+                ));
+            }
+            Err(_) => out.push("state.vscdb=error-baca".to_string()),
+        }
+    }
+    for path in app_storage_paths(home) {
+        let email = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| crate::storage::parse_json(&raw).ok())
+            .and_then(|v| {
+                json_str(&v, "agy.onboarding.lastLoginUsername")
+                    .or_else(|| json_str(&v, "jetski.onboarding.lastLoginUsername"))
+            })
+            .unwrap_or_default();
+        out.push(format!("app_storage={}", email_fingerprint(&email)));
+    }
+    out
+}
+
+/// Verifikasi sesudah deep-clear: tidak ada identitas aktif yang
+/// bisa membuat core signed-in akun lama. Err menyebut store yang
+/// masih kotor (nama saja, tanpa nilai token/email utuh).
+pub fn verify_no_active_identity(home: &Path) -> Result<Vec<String>, String> {
+    verify_no_active_identity_with(home, &SystemCredStore)
+}
+
+pub fn verify_no_active_identity_with(
+    home: &Path,
+    store: &dyn CredStore,
+) -> Result<Vec<String>, String> {
+    let diagnostics = active_identity_diagnostics_with(home, store);
+    let mut dirty = Vec::new();
+    if let Ok(Some(grant)) = read_active_grant_with(home, store) {
+        if !grant.refresh_token.is_empty() {
+            dirty.push(format!("grant-aktif={}", email_fingerprint(&grant.email)));
+        }
+    }
+    for path in [
+        home.join(".gemini").join("jetski-standalone-oauth-token"),
+        home.join(".gemini")
+            .join("antigravity")
+            .join("antigravity-oauth-token"),
+        home.join(".gemini").join("oauth_creds.json"),
+        home.join(".gemini").join("google_accounts.json"),
+    ] {
+        if path.is_file() {
+            dirty.push(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    for path in state_db_paths(home) {
+        let conn = sqlite::Db::open(&path)?;
+        for key in STATE_DB_AUTH_KEYS {
+            if conn.get(key).is_some() {
+                dirty.push(format!("state.vscdb:{key}"));
+            }
+        }
+    }
+    for path in app_storage_paths(home) {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(value) = crate::storage::parse_json(&raw) {
+                for key in [
+                    "agy.onboarding.lastLoginUsername",
+                    "jetski.onboarding.lastLoginUsername",
+                ] {
+                    if json_str(&value, key).is_some() {
+                        dirty.push(format!("app_storage:{key}"));
+                    }
+                }
+            }
+        }
+    }
+    if dirty.is_empty() {
+        Ok(diagnostics)
+    } else {
+        Err(format!(
+            "deep-clear belum bersih, identitas akun lama masih ada di: {} (diagnostik: {})",
+            dirty.join(", "),
+            diagnostics.join(", ")
+        ))
+    }
+}
+
+fn clear_state_db_auth(path: &Path, report: &mut ApplyReport) -> Result<(), String> {
+    let conn = sqlite::Db::open(path)?;
+    for key in STATE_DB_AUTH_KEYS {
+        if conn.get(key).is_some() {
+            conn.delete(key);
+            report.written.push(format!("hapus state.vscdb:{key}"));
+        }
+    }
+    for key in STATE_DB_AUTH_KEYS {
+        if conn.get(key).is_some() {
+            return Err(format!(
+                "Kunci auth state.vscdb {key} masih ada sesudah dihapus."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn clear_app_storage_identity(path: &Path, report: &mut ApplyReport) -> Result<(), String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("Gagal membaca app_storage.json: {e}"))?;
+    let mut root = crate::storage::parse_json(&raw)
+        .map_err(|e| format!("app_storage.json bukan JSON valid: {e}"))?;
+    if !matches!(root, Json::Object(_)) {
+        return Err("app_storage.json bukan objek JSON.".into());
+    }
+    for key in [
+        "agy.onboarding.lastLoginUsername",
+        "agy.onboarding.lastLoginIsGcpTos",
+        "jetski.onboarding.lastLoginUsername",
+        "jetski.onboarding.lastLoginIsGcpTos",
+    ] {
+        if json_get(&root, key).is_some() {
+            json_remove(&mut root, key);
+            report.written.push(format!("hapus app_storage:{key}"));
+        }
+    }
+    write_atomic(path, root.to_string_compact().as_bytes())
+}
+
 /// Hapus kredensial aktif semua store (akun baru wajib layar
 /// login): CredMan legacy+unified, file token, kunci auth
 /// state.vscdb/app_storage ditangani deep-clear pemanggil untuk
@@ -1367,11 +1573,21 @@ pub fn clear_credential_stores_with(
         .join("credential-backup")
         .join(format!("clear-{}", crate::profile::now_epoch()));
     let gemini = home.join(".gemini");
+    // Backup state.vscdb/app_storage sebelum kunci auth dihapus
+    // (project/workspace/settings di dalamnya tidak disentuh).
+    for path in state_db_paths(home) {
+        backup_file(&path, &backup_dir, &mut report)?;
+        let _ = std::fs::copy(&path, path.with_extension("vscdb.backup"));
+    }
+    for path in app_storage_paths(home) {
+        backup_file(&path, &backup_dir, &mut report)?;
+    }
     for path in [
         gemini.join("jetski-standalone-oauth-token"),
         gemini.join("antigravity").join("antigravity-oauth-token"),
         gemini.join("oauth_creds.json"),
         gemini.join("google_accounts.json"),
+        gemini.join("antigravity-unified-session"),
     ] {
         backup_file(&path, &backup_dir, &mut report)?;
         match std::fs::remove_file(&path) {
@@ -1399,6 +1615,20 @@ pub fn clear_credential_stores_with(
             report.written.push(format!("hapus {target}"));
         }
     }
+    // Store utama core 2.40+: kunci auth state.vscdb + identitas
+    // onboarding app_storage.json. Tanpa ini profil baru tetap
+    // signed-in akun utama walau file token sudah dihapus.
+    for path in state_db_paths(home) {
+        clear_state_db_auth(&path, &mut report)?;
+    }
+    for path in app_storage_paths(home) {
+        clear_app_storage_identity(&path, &mut report)?;
+    }
+    // Verifikasi baca-balik: spawn core hanya boleh bila bersih.
+    let diagnostics = verify_no_active_identity_with(home, store)?;
+    report
+        .written
+        .push(format!("verifikasi-kosong[{}]", diagnostics.join(", ")));
     Ok(report)
 }
 
@@ -1633,6 +1863,93 @@ mod tests {
                 std::fs::read_to_string(home.join(".gemini/google_accounts.json")).unwrap();
             assert!(accounts.contains(&grant.email));
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn add_manual_dummy_two_accounts_deep_clear_all_stores() {
+        // Dummy dua akun: A aktif di SEMUA store -> deep-clear
+        // tambah akun manual -> identitas kosong terverifikasi ->
+        // login B -> semua store B, project/chat utuh.
+        let base = temp_base("add-manual-two");
+        let home = base.join("home");
+        let data = base.join("data");
+        let gemini = home.join(".gemini");
+        std::fs::create_dir_all(gemini.join("antigravity").join("brain")).unwrap();
+        std::fs::write(
+            gemini.join("antigravity").join("brain").join("chat.md"),
+            b"keep",
+        )
+        .unwrap();
+        let roaming = home.join("AppData").join("Roaming").join("Antigravity");
+        std::fs::create_dir_all(roaming.join("User").join("globalStorage")).unwrap();
+        std::fs::write(
+            roaming.join("app_storage.json"),
+            r#"{"projects.list":"keep"}"#,
+        )
+        .unwrap();
+        let db_path = roaming
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb");
+        {
+            let conn = sqlite::Db::open(&db_path).unwrap();
+            conn.exec("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)")
+                .unwrap();
+            conn.put("workbench.projects", "keep").unwrap();
+        }
+        let fake = FakeCredStore::default();
+        let a = dummy_grant("utama@example.com");
+        apply_grant_with(&home, &data, &a, "2.42.0", &fake).unwrap();
+        assert_eq!(
+            read_active_grant_with(&home, &fake).unwrap().unwrap().email,
+            "utama@example.com"
+        );
+        let before = active_identity_diagnostics_with(&home, &fake).join(", ");
+        assert!(
+            before.contains(&email_fingerprint("utama@example.com")),
+            "{before}"
+        );
+        assert!(
+            !before.contains("utama@example.com"),
+            "email utuh tidak di-log: {before}"
+        );
+
+        let report = clear_credential_stores_with(&home, &data, &fake).unwrap();
+        assert!(
+            report
+                .written
+                .iter()
+                .any(|w| w.contains("state.vscdb:antigravityUnifiedStateSync.oauthToken")),
+            "{report:?}"
+        );
+        assert!(report
+            .written
+            .iter()
+            .any(|w| w.starts_with("verifikasi-kosong")));
+        assert!(read_active_grant_with(&home, &fake).unwrap().is_none());
+        assert!(verify_no_active_identity_with(&home, &fake).is_ok());
+        {
+            let conn = sqlite::Db::open(&db_path).unwrap();
+            assert_eq!(conn.get("workbench.projects").as_deref(), Some("keep"));
+            for key in STATE_DB_AUTH_KEYS {
+                assert!(conn.get(key).is_none(), "{key} harus kosong");
+            }
+        }
+        let app_storage = std::fs::read_to_string(roaming.join("app_storage.json")).unwrap();
+        assert!(app_storage.contains("projects.list"));
+        assert!(!app_storage.contains("utama@example.com"));
+
+        // Login akun B sesudah Welcome: grant B masuk semua store.
+        let b = dummy_grant("kedua@example.com");
+        apply_grant_with(&home, &data, &b, "2.42.0", &fake).unwrap();
+        let active = read_active_grant_with(&home, &fake).unwrap().unwrap();
+        assert_eq!(active.email, "kedua@example.com");
+        assert_ne!(active.email, a.email);
+        assert_eq!(
+            std::fs::read(gemini.join("antigravity").join("brain").join("chat.md")).unwrap(),
+            b"keep"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

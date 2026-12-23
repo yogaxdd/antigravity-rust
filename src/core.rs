@@ -546,6 +546,9 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                     // sedang jalan — host tidak membunuh core selama
                     // login berlangsung.
                     if let Some(url) = extract_open_url(&line) {
+                        // Daftarkan port redirect_uri listener core
+                        // terbaru ke callback proxy persisten host.
+                        let _ = crate::callback_proxy::register_auth_url(&url);
                         host_log!(
                             "core meminta buka URL di browser default: {}",
                             redact_sensitive(&url)

@@ -223,6 +223,10 @@ pub struct ProfileStore {
     pub profiles: Vec<Profile>,
     pub last_profile: String,
     pub default_email: String,
+    /// Slug yang sengaja dihapus user. Merge save/load dan
+    /// rekonsiliasi vault menghormatinya, jadi kartu terhapus tidak
+    /// bangkit lagi, tapi kartu manual tidak hilang tertimpa store basi.
+    pub deleted_slugs: Vec<String>,
 }
 
 impl Default for ProfileStore {
@@ -231,6 +235,7 @@ impl Default for ProfileStore {
             profiles: Vec::new(),
             last_profile: DEFAULT_SLUG.to_string(),
             default_email: String::new(),
+            deleted_slugs: Vec::new(),
         }
     }
 }
@@ -424,6 +429,13 @@ pub fn store_to_json(store: &ProfileStore) -> String {
     if !store.profiles.is_empty() {
         out.push_str("\n  ");
     }
+    out.push_str("],\n  \"deleted_slugs\": [");
+    for (i, slug) in store.deleted_slugs.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&format!("\"{}\"", json_escape(slug)));
+    }
     out.push_str("]\n}\n");
     out
 }
@@ -472,6 +484,22 @@ pub fn store_from_json(raw: &str) -> ProfileStore {
             last_used_at: extract_u64_field(chunk, "last_used_at").unwrap_or(0),
         });
     }
+    if let Some(start) = raw.find("\"deleted_slugs\"") {
+        let tail = &raw[start..];
+        if let Some(open) = tail.find('[') {
+            if let Some(close) = tail[open..].find(']') {
+                for part in tail[open + 1..open + close].split(',') {
+                    let slug = part.trim().trim_matches('"').to_string();
+                    if validate_slug(&slug).is_ok() && !store.deleted_slugs.contains(&slug) {
+                        store.deleted_slugs.push(slug);
+                    }
+                }
+            }
+        }
+    }
+    store
+        .profiles
+        .retain(|p| !store.deleted_slugs.contains(&p.slug));
     // last_profile menunjuk profil yang sudah tidak ada -> balik default.
     if store.last_profile != DEFAULT_SLUG
         && !store.profiles.iter().any(|p| p.slug == store.last_profile)
@@ -522,21 +550,112 @@ fn extract_u64_field(raw: &str, field: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-pub fn load_store(data_dir: &Path) -> ProfileStore {
-    match std::fs::read_to_string(store_path(data_dir)) {
-        Ok(raw) => store_from_json(&raw),
-        Err(_) => ProfileStore::default(),
-    }
+fn store_backup_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("profiles.json.bak")
 }
 
+/// Gabung dua store tanpa menghilangkan kartu manual: profil di
+/// disk yang tidak ada di memori (store basi instance lama / save
+/// sebelumnya) dipertahankan, kecuali slug tombstone terhapus.
+/// Field profil memori menang; email kosong diisi dari disk.
+pub fn merge_store(memory: &ProfileStore, disk: &ProfileStore) -> ProfileStore {
+    let mut merged = memory.clone();
+    for slug in &disk.deleted_slugs {
+        if !merged.deleted_slugs.contains(slug) {
+            merged.deleted_slugs.push(slug.clone());
+        }
+    }
+    merged
+        .profiles
+        .retain(|p| !merged.deleted_slugs.contains(&p.slug));
+    for disk_profile in &disk.profiles {
+        if merged.deleted_slugs.contains(&disk_profile.slug) {
+            continue;
+        }
+        match merged
+            .profiles
+            .iter_mut()
+            .find(|p| p.slug == disk_profile.slug)
+        {
+            Some(existing) => {
+                if existing.email.is_empty() {
+                    existing.email = disk_profile.email.clone();
+                }
+                if existing.created_at == 0 {
+                    existing.created_at = disk_profile.created_at;
+                }
+                existing.last_used_at = existing.last_used_at.max(disk_profile.last_used_at);
+            }
+            None => merged.profiles.push(disk_profile.clone()),
+        }
+    }
+    if merged.default_email.is_empty() {
+        merged.default_email = disk.default_email.clone();
+    }
+    if merged.last_profile == DEFAULT_SLUG
+        && disk.last_profile != DEFAULT_SLUG
+        && merged.profiles.iter().any(|p| p.slug == disk.last_profile)
+    {
+        merged.last_profile = disk.last_profile.clone();
+    }
+    merged
+}
+
+fn load_store_file(path: &Path) -> Option<ProfileStore> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|raw| store_from_json(&raw))
+}
+
+/// Load profiles.json dengan fallback .bak/.tmp dan merge union:
+/// file utama rusak/kosong tidak boleh menghilangkan kartu akun
+/// manual yang masih ada di backup.
+pub fn load_store(data_dir: &Path) -> ProfileStore {
+    let main = load_store_file(&store_path(data_dir));
+    let backup = load_store_file(&store_backup_path(data_dir));
+    let tmp = load_store_file(&data_dir.join("profiles.json.tmp"));
+    let mut store = main.unwrap_or_default();
+    if let Some(backup) = backup {
+        store = merge_store(&store, &backup);
+    }
+    if let Some(tmp) = tmp {
+        store = merge_store(&store, &tmp);
+    }
+    store
+}
+
+/// Save profiles.json persisten terverifikasi: merge dengan disk
+/// dulu (store basi tidak menimpa kartu baru), backup .bak, tulis
+/// tmp unik, ganti file utama, lalu baca balik dan pastikan semua
+/// profil hasil merge benar-benar ada di disk.
 pub fn save_store(data_dir: &Path, store: &ProfileStore) -> Result<(), String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("Gagal membuat folder data AgyHost: {e}"))?;
+    let disk = load_store(data_dir);
+    let merged = merge_store(store, &disk);
     let path = store_path(data_dir);
-    let tmp = data_dir.join("profiles.json.tmp");
-    std::fs::write(&tmp, store_to_json(store))
+    if path.is_file() {
+        let _ = std::fs::copy(&path, store_backup_path(data_dir));
+    }
+    let tmp = data_dir.join(format!("profiles.json.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, store_to_json(&merged))
         .map_err(|e| format!("Gagal menulis {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("Gagal menyimpan {}: {e}", path.display()))?;
+    // Windows: hapus tujuan dulu sebelum rename (pola vault/credstore).
+    let _ = std::fs::remove_file(&path);
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        // Pulihkan backup supaya profiles.json tidak hilang total.
+        let _ = std::fs::copy(store_backup_path(data_dir), &path);
+        return Err(format!("Gagal menyimpan {}: {e}", path.display()));
+    }
+    let verified = load_store_file(&path).unwrap_or_default();
+    for profile in &merged.profiles {
+        if !verified.profiles.iter().any(|p| p.slug == profile.slug) {
+            return Err(format!(
+                "Verifikasi profiles.json gagal: profil {} tidak ada sesudah save",
+                profile.slug
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -569,6 +688,7 @@ impl ProfileStore {
                 "Profil dengan nama mirip \"{name}\" sudah ada (slug {slug}). Pakai nama lain."
             ));
         }
+        self.deleted_slugs.retain(|d| d != &slug);
         let now = now_epoch();
         let profile = Profile {
             slug,
@@ -634,6 +754,7 @@ impl ProfileStore {
             }
         }
         validate_slug(&slug)?;
+        self.deleted_slugs.retain(|d| d != &slug);
         let profile = Profile {
             slug,
             name: validate_display_name(&name).unwrap_or_else(|_| "Akun".into()),
@@ -671,6 +792,9 @@ impl ProfileStore {
             .position(|p| p.slug == slug)
             .ok_or_else(|| format!("Profil {slug} tidak ditemukan."))?;
         let removed = self.profiles.remove(pos);
+        if !self.deleted_slugs.contains(&slug.to_string()) {
+            self.deleted_slugs.push(slug.to_string());
+        }
         if self.last_profile == slug {
             self.last_profile = DEFAULT_SLUG.to_string();
         }
@@ -1077,6 +1201,38 @@ mod tests {
         let found = main.ensure_account("utama@example.com", "").unwrap();
         assert_eq!(found.slug, DEFAULT_SLUG);
         assert!(main.profiles.is_empty());
+    }
+
+    #[test]
+    fn store_persists_across_restart_and_stale_save() {
+        let base = std::env::temp_dir().join(format!(
+            "agyhost-store-persist-{}-{}",
+            std::process::id(),
+            now_epoch()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut store = ProfileStore::default();
+        let p = store.add("2").unwrap();
+        store.set_email(&p.slug, "kedua@example.com");
+        save_store(&base, &store).unwrap();
+        // Restart host: kartu akun manual tetap ada.
+        let loaded = load_store(&base);
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles[0].email, "kedua@example.com");
+        // Save dari store basi (instance lama tanpa akun 2) tidak
+        // boleh menghilangkan kartu yang sudah ada di disk.
+        save_store(&base, &ProfileStore::default()).unwrap();
+        assert_eq!(load_store(&base).profiles.len(), 1);
+        // File utama rusak: fallback backup tetap memulihkan kartu.
+        std::fs::write(store_path(&base), "rusak").unwrap();
+        assert_eq!(load_store(&base).profiles.len(), 1);
+        // Hapus sengaja: tombstone menang, kartu tidak bangkit.
+        let mut loaded = load_store(&base);
+        loaded.remove(&p.slug).unwrap();
+        save_store(&base, &loaded).unwrap();
+        assert!(load_store(&base).profiles.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

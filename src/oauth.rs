@@ -8,11 +8,14 @@
 //! Parameter terbukti dari REA host resmi
 //! (dist/remote/signInUrls.js): client_id personal Antigravity,
 //! scopes LS + aicode, prompt=consent, access_type=offline, PKCE
-//! S256, redirect loopback /callback ala 9router. Client SECRET tidak
-//! terbukti publik dari core, jadi tidak di-hardcode: token exchange
-//! dicoba PKCE saja; bila Google menolak, user isi
-//! google_client_secret (dan opsional google_client_id) di
-//! settings.json / env. Code/token tidak pernah di-log.
+//! S256, redirect loopback /callback ala 9router. Client SECRET
+//! TIDAK di-hardcode di repo publik: runtime diambil dari
+//! settings.json/env user, atau dibaca dari instalasi resmi
+//! Antigravity milik user sendiri di mesinnya (hanya di memori,
+//! tidak disimpan/dicatat). Ini tetap impersonation client
+//! Antigravity oleh Rustivity: risiko anti-abuse/ToS
+//! sedang-tinggi, user mengonfirmasi sebelum sesi dimulai.
+//! Code/token/secret tidak pernah di-log.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -426,6 +429,98 @@ fn fetch_email(access_token: &str) -> Result<String, String> {
     json_string(&body, "email").ok_or_else(|| "email userinfo tidak ada".to_string())
 }
 
+/// Cari pola client secret Google (GOCSPX-...) di byte binary.
+/// Hanya dipakai runtime pada instalasi resmi milik user; hasil
+/// tidak pernah di-log/disimpan. Kandidat terpanjang yang valid.
+pub fn find_client_secret_in_bytes(bytes: &[u8]) -> Option<String> {
+    let needle = b"GOCSPX-";
+    let mut best: Option<String> = None;
+    let mut start = 0;
+    while start + needle.len() <= bytes.len() {
+        let Some(pos) = bytes[start..]
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .map(|p| p + start)
+        else {
+            break;
+        };
+        let mut end = pos + needle.len();
+        while end < bytes.len()
+            && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-' || bytes[end] == b'_')
+            && end - pos < 80
+        {
+            end += 1;
+        }
+        if end - pos >= 20 {
+            if let Ok(candidate) = std::str::from_utf8(&bytes[pos..end]) {
+                if best
+                    .as_ref()
+                    .map(|b| candidate.len() > b.len())
+                    .unwrap_or(true)
+                {
+                    best = Some(candidate.to_string());
+                }
+            }
+        }
+        start = pos + needle.len();
+    }
+    best
+}
+
+fn scan_file_for_client_secret(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut carry: Vec<u8> = Vec::new();
+    loop {
+        let mut chunk = vec![0u8; 1024 * 1024];
+        let n = file.read(&mut chunk).ok()?;
+        if n == 0 {
+            return find_client_secret_in_bytes(&carry);
+        }
+        chunk.truncate(n);
+        let mut window = carry.clone();
+        window.extend_from_slice(&chunk);
+        if let Some(secret) = find_client_secret_in_bytes(&window) {
+            return Some(secret);
+        }
+        let keep = window.len().min(128);
+        carry = window[window.len() - keep..].to_vec();
+    }
+}
+
+/// Resolusi client secret runtime: settings/env user menang;
+/// kosong -> scan binary core resmi milik user (core_path dan
+/// Antigravity.exe di layout instalasi resmi). Mengembalikan
+/// (secret, label sumber) — label saja yang boleh di-log.
+pub fn resolve_client_secret_runtime(
+    settings_secret: &str,
+    core_path: Option<&std::path::Path>,
+) -> (String, &'static str) {
+    if !settings_secret.trim().is_empty() {
+        return (settings_secret.trim().to_string(), "settings/env user");
+    }
+    if let Some(core) = core_path {
+        let mut candidates = vec![core.to_path_buf()];
+        if let Some(bin_dir) = core.parent() {
+            // resources/bin/language_server.exe -> ../../Antigravity.exe
+            if let Some(resources) = bin_dir.parent() {
+                if let Some(app_dir) = resources.parent() {
+                    candidates.push(app_dir.join("Antigravity.exe"));
+                }
+            }
+            candidates.push(bin_dir.join("Antigravity.exe"));
+        }
+        for candidate in candidates {
+            if candidate.is_file() {
+                if let Some(secret) = scan_file_for_client_secret(&candidate) {
+                    return (secret, "instalasi resmi user (runtime, memori saja)");
+                }
+            }
+        }
+    }
+    (String::new(), "tidak ada (PKCE saja)")
+}
+
 /// Jalankan add account OAuth host. `open_url` membuka browser
 /// default. Listener loopback hidup LISTENER_TIMEOUT_SECS (10
 /// menit) atau sampai batal manual lewat channel kontrol.
@@ -435,6 +530,44 @@ pub fn add_account_google(
     open_url: impl Fn(&str) -> bool,
     on_listening: impl Fn(u16, u64),
     control: Receiver<OAuthControl>,
+) -> Result<OAuthAccount, String> {
+    let client_id_owned = if client_id.trim().is_empty() {
+        DEFAULT_CLIENT_ID.to_string()
+    } else {
+        client_id.trim().to_string()
+    };
+    let secret_owned = client_secret.to_string();
+    let exchange_client_id = client_id_owned.clone();
+    add_account_google_with_exchange(
+        &client_id_owned,
+        open_url,
+        on_listening,
+        control,
+        move |code, verifier, redirect_uri| {
+            let mut account = exchange_code(
+                &exchange_client_id,
+                &secret_owned,
+                code,
+                verifier,
+                redirect_uri,
+            )?;
+            account.email = fetch_email(&account.access_token)?;
+            Ok(account)
+        },
+    )
+}
+
+/// Alur auto OAuth persis yang dipakai tombol Tambah akun Google:
+/// listener loopback persisten 10 menit -> browser -> callback
+/// localhost otomatis -> tukar code -> email userinfo (di dalam
+/// exchange). Exchange di-inject supaya test dummy bisa membuktikan
+/// callback->akun tanpa jaringan/Google asli.
+pub fn add_account_google_with_exchange(
+    client_id: &str,
+    open_url: impl Fn(&str) -> bool,
+    on_listening: impl Fn(u16, u64),
+    control: Receiver<OAuthControl>,
+    exchange: impl Fn(&str, &str, &str) -> Result<OAuthAccount, String>,
 ) -> Result<OAuthAccount, String> {
     let client_id = if client_id.trim().is_empty() {
         DEFAULT_CLIENT_ID
@@ -464,8 +597,13 @@ pub fn add_account_google(
         &control,
         Duration::from_secs(LISTENER_TIMEOUT_SECS),
     )?;
-    let mut account = exchange_code(client_id, client_secret, &code, &verifier, &redirect_uri)?;
-    account.email = fetch_email(&account.access_token)?;
+    let account = exchange(&code, &verifier, &redirect_uri)?;
+    if !account.email.contains('@') {
+        return Err("email userinfo hasil OAuth tidak valid".into());
+    }
+    if account.refresh_token.trim().is_empty() {
+        return Err("refresh_token hasil OAuth kosong".into());
+    }
     Ok(account)
 }
 
@@ -681,6 +819,117 @@ mod tests {
         .unwrap();
         assert!(reply_rx.recv().unwrap().is_ok());
         assert_eq!(waiter.join().unwrap().unwrap(), "dummy/code");
+    }
+
+    #[test]
+    fn client_secret_runtime_scan_dummy() {
+        let fake = format!("GOCSPX-{}", "dummySecretValue1234567890");
+        let bytes = format!("binary\x00noise {fake} tail").into_bytes();
+        assert_eq!(
+            find_client_secret_in_bytes(&bytes).as_deref(),
+            Some(fake.as_str())
+        );
+        assert!(find_client_secret_in_bytes(b"tidak ada secret").is_none());
+        // Settings menang, label sumber saja yang di-log pemanggil.
+        let (secret, source) = resolve_client_secret_runtime("dari-settings", None);
+        assert_eq!(secret, "dari-settings");
+        assert_eq!(source, "settings/env user");
+        let (secret, source) = resolve_client_secret_runtime("", None);
+        assert!(secret.is_empty());
+        assert!(source.contains("PKCE"));
+    }
+
+    #[test]
+    fn auto_oauth_callback_dummy_creates_profile_and_vault() {
+        use std::io::Write as _;
+        use std::sync::mpsc;
+        let (url_tx, url_rx) = mpsc::channel::<String>();
+        let (_control_tx, control_rx) = mpsc::channel::<OAuthControl>();
+        let waiter = std::thread::spawn(move || {
+            add_account_google_with_exchange(
+                DEFAULT_CLIENT_ID,
+                move |url| {
+                    let _ = url_tx.send(url.to_string());
+                    true
+                },
+                |_port, _secs| {},
+                control_rx,
+                |code, verifier, redirect_uri| {
+                    assert_eq!(code, "dummy-code");
+                    assert!(!verifier.is_empty());
+                    assert!(redirect_uri.starts_with("http://127.0.0.1:"));
+                    assert!(redirect_uri.ends_with("/callback"));
+                    Ok(OAuthAccount {
+                        email: "kedua@example.com".into(),
+                        refresh_token: "1//dummy-refresh".into(),
+                        access_token: "dummy-access".into(),
+                        id_token: String::new(),
+                        expiry_epoch: 1_800_000_000,
+                    })
+                },
+            )
+        });
+        // Sentuh localhost callback seperti Chrome sesudah consent.
+        let url = url_rx.recv().unwrap();
+        let redirect = url
+            .split("redirect_uri=")
+            .nth(1)
+            .and_then(|v| v.split('&').next())
+            .map(percent_decode)
+            .unwrap();
+        let state = url
+            .split("state=")
+            .nth(1)
+            .and_then(|v| v.split('&').next())
+            .map(percent_decode)
+            .unwrap();
+        let port: u16 = redirect
+            .trim_start_matches("http://127.0.0.1:")
+            .trim_end_matches("/callback")
+            .parse()
+            .unwrap();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = stream.write_all(
+            format!(
+                "GET /callback?code=dummy-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        let account = waiter.join().unwrap().unwrap();
+        assert_eq!(account.email, "kedua@example.com");
+
+        // Kartu/profil + vault otomatis dari hasil callback.
+        let base = std::env::temp_dir().join(format!(
+            "rustivity-auto-oauth-{}-{}",
+            std::process::id(),
+            now_epoch()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut store = crate::profile::ProfileStore::default();
+        store.set_email(crate::profile::DEFAULT_SLUG, "utama@example.com");
+        let profile = crate::vault::save_oauth_account_profile(
+            &mut store,
+            &base,
+            &account.email,
+            &account.refresh_token,
+            &account.access_token,
+            (!account.id_token.is_empty()).then_some(account.id_token.as_str()),
+            account.expiry_epoch,
+            |plain| Ok(plain.iter().map(|b| b ^ 0xA5).collect()),
+        )
+        .unwrap();
+        assert_eq!(profile.email, "kedua@example.com");
+        assert_ne!(profile.slug, crate::profile::DEFAULT_SLUG);
+        crate::profile::save_store(&base, &store).unwrap();
+        let loaded = crate::profile::load_store(&base);
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles[0].email, "kedua@example.com");
+        assert!(crate::vault::vault_has_refresh(
+            &base,
+            &profile.slug,
+            |cipher| Ok(cipher.iter().map(|b| b ^ 0xA5).collect())
+        ));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

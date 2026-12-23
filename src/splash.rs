@@ -239,13 +239,32 @@ pub struct OAuthStatus {
 }
 
 pub fn picker_html(cards: &[AccountCard], notice: Option<&str>) -> String {
-    picker_html_oauth(cards, notice, None)
+    picker_html_full(cards, notice, None, None)
 }
 
 pub fn picker_html_oauth(
     cards: &[AccountCard],
     notice: Option<&str>,
     oauth: Option<OAuthStatus>,
+) -> String {
+    picker_html_full(cards, notice, oauth, None)
+}
+
+/// Status callback proxy host persisten sesi login core.
+#[derive(Debug, Clone, Copy)]
+pub struct CallbackProxyStatus {
+    pub listener_port: Option<u16>,
+    pub target_port: Option<u16>,
+    pub remaining_secs: u64,
+    pub pending: bool,
+    pub delivered: bool,
+}
+
+pub fn picker_html_full(
+    cards: &[AccountCard],
+    notice: Option<&str>,
+    oauth: Option<OAuthStatus>,
+    callback_proxy: Option<CallbackProxyStatus>,
 ) -> String {
     let mut rows = String::new();
     for card in cards {
@@ -322,6 +341,32 @@ pub fn picker_html_oauth(
         ),
         None => String::new(),
     };
+    let proxy_html = match callback_proxy {
+        Some(st) => {
+            let listener = st
+                .listener_port
+                .map(|port| format!("http://127.0.0.1:{port}/callback"))
+                .unwrap_or_else(|| "menunggu port callback core".to_string());
+            let target = st
+                .target_port
+                .map(|port| port.to_string())
+                .unwrap_or_else(|| "belum diketahui".to_string());
+            let state = if st.pending {
+                "Callback sudah diterima dan diantre terenkripsi di memori; diteruskan ke listener core terbaru begitu core siap."
+            } else if st.delivered {
+                "Callback sudah diteruskan ke core."
+            } else {
+                "Tempel URL callback dari Chrome di kolom Callback di bawah, atau refresh halaman callback Chrome — host yang menerima."
+            };
+            format!(
+                r#"<div class="notice" id="agy-callback-proxy-status" data-remaining="{remaining}">Callback proxy Rustivity hidup <span id="agy-callback-proxy-countdown">{mm}:{ss:02}</span> lagi. Listener host <b>{listener}</b>, target core port {target}. {state} Sesi ini tetap hidup melewati refresh account manager dan restart core.</div><script>(function(){{var el=document.getElementById('agy-callback-proxy-status');var left=parseInt(el.getAttribute('data-remaining'),10)||0;var cd=document.getElementById('agy-callback-proxy-countdown');setInterval(function(){{if(left>0)left--;var m=Math.floor(left/60),s=left%60;if(cd)cd.textContent=m+':'+(s<10?'0':'')+s;}},1000);}})();</script>"#,
+                remaining = st.remaining_secs,
+                mm = st.remaining_secs / 60,
+                ss = st.remaining_secs % 60,
+            )
+        }
+        None => String::new(),
+    };
     let notice_html = match notice {
         Some(msg) => format!(
             r#"<div class="notice">{}</div><div class="btn-row"><button onclick="window.__agyHostPage.ipc('session:deep-clear')">Bersihkan sesi &amp; login ulang</button></div>"#,
@@ -337,6 +382,7 @@ pub fn picker_html_oauth(
 yang diganti hanya token-nya, lalu core di-restart.</div>
 {notice_html}
 {oauth_html}
+{proxy_html}
 <div class="section"><div class="section-title">Akun tersimpan</div>
 <div class="profiles">{rows}</div>
 <div class="btn-row"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:export:all')">Export semua token</button><button class="secondary" onclick="window.__agyHostPage.ipc('projects:recover')">Pulihkan Projects</button><button class="secondary" onclick="window.__agyHostPage.ipc('profile:repair-binding')">Perbaiki binding</button></div></div>
@@ -346,11 +392,13 @@ yang diganti hanya token-nya, lalu core di-restart.</div>
        onkeydown="if(event.key==='Enter')window.__agyHostPage.addProfile()">
 <button onclick="window.__agyHostPage.addProfile()">Tambah akun</button>
 </div>
-<div class="btn-row" style="justify-content:flex-start"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:add-google')">OAuth host (eksperimental berisiko)</button></div>
-<div class="hint">Jalur utama yang lebih aman: <b>Tambah akun manual</b> di atas masuk layar
-login resmi core, sesudah login token tersimpan ke vault; atau <b>import JSON</b>
-tervalidasi di bawah. OAuth host memakai client Antigravity dari Rustivity dan
-berisiko anti-abuse/ToS — hanya bila kamu sadar risikonya.</div>
+<div class="btn-row" style="justify-content:flex-start"><button class="secondary" onclick="window.__agyHostPage.ipc('profile:add-google')">Tambah akun Google (auto OAuth)</button></div>
+<div class="hint"><b>Tambah akun Google (auto OAuth)</b>: callback localhost diterima
+otomatis, kartu/profil + vault dibuat otomatis, lalu langsung switch. Risiko
+impersonation client Antigravity (anti-abuse/ToS sedang-tinggi); secret runtime
+dari settings/instalasi resmi kamu, tidak di-hardcode. Jalur lebih aman:
+<b>Tambah akun</b> manual di atas (login resmi core, deep-clear semua store,
+email hasil wajib beda dari akun sebelumnya) atau import JSON.</div>
 <div class="hint">Import JSON Antigravity Tools / 9router (email + refresh_token/refreshToken):<br>
 <input type="file" accept=".json,application/json" onchange="window.__agyHostPage.importProfiles(this)"></div></div>
 <div class="section"><div class="section-title">Callback login localhost</div>
@@ -364,7 +412,7 @@ berisiko anti-abuse/ToS — hanya bila kamu sadar risikonya.</div>
 <b>http://localhost:&lt;port&gt;/auth/callback?...</b> dari address bar Chrome
 (varian /oauth/callback dan /callback juga diterima), tempel di sini.
 <span id="agy-callback-port">Port callback terdeteksi dari URL yang ditempel.</span>
-URL tidak disimpan dan tidak dicatat ke log.</div></div>
+URL tidak disimpan ke disk dan tidak dicatat ke log; callback diantre terenkripsi di memori proxy host maks 10 menit bila listener core belum siap.</div></div>
 {PAGE_SCRIPT}"#
         ),
     )
@@ -702,5 +750,25 @@ mod update_banner_tests {
         assert!(err.contains("Buka halaman Releases"));
         assert!(err.contains("update:openReleases"));
         assert!(err.contains("d.remove()"));
+    }
+    #[test]
+    fn picker_callback_proxy_status_countdown() {
+        let html = picker_html_full(
+            &[],
+            None,
+            None,
+            Some(CallbackProxyStatus {
+                listener_port: Some(64623),
+                target_port: Some(64623),
+                remaining_secs: 600,
+                pending: true,
+                delivered: false,
+            }),
+        );
+        assert!(html.contains("Callback proxy Rustivity hidup"));
+        assert!(html.contains("127.0.0.1:64623/callback"));
+        assert!(html.contains("agy-callback-proxy-countdown"));
+        assert!(html.contains("10:00"));
+        assert!(html.contains("diantre terenkripsi di memori"));
     }
 }
