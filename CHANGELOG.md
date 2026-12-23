@@ -1,5 +1,18 @@
 # Changelog AgyHost
 
+## v0.4.13 — 23 Des 2026 (ZIP TEST, belum rilis)
+
+- **Create Project Add Folder bisa lagi**: akar bug bridge dialog
+  shim stub mengembalikan objek Electron `{canceled,filePaths}`,
+  padahal preload resmi `showOpenDialog` mengembalikan
+  `Promise<string|undefined>` dan `showOpenMultipleFolderDialog`
+  `Promise<string[]>`; UI jatuh ke attach-media dan folder kosong
+  ditolak "Invalid Media ... Folder is empty". Sekarang picker
+  folder Windows asli IFileOpenDialog (multi-select untuk multiple),
+  folder kosong tetap valid project, host hanya return path tanpa
+  membaca isi folder. Devlog method + jumlah folder hasil.
+- ZIP test saja, belum publish.
+
 ## v0.4.12 — 23 Des 2026 (ZIP TEST, belum rilis)
 
 - **Callback proxy host persisten sesi login core**: listener host

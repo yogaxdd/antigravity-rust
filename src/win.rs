@@ -870,6 +870,135 @@ pub fn ram_summary(processes: &[ProcInfo], own_pid: u32, core_pid: Option<u32>) 
     out
 }
 
+/// Picker folder Windows asli (IFileOpenDialog FOS_PICKFOLDERS).
+/// Folder kosong tetap valid sebagai project; host hanya mengembalikan
+/// path, tidak membaca isi folder. multiple = multiSelections resmi.
+#[cfg(windows)]
+pub fn open_folder_dialog(multiple: bool) -> Vec<std::path::PathBuf> {
+    use std::ffi::c_void;
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Shell::FileOpenDialog as CLSID_FILE_OPEN_DIALOG;
+
+    // IID IFileOpenDialog / IShellItemArray / IShellItem.
+    const IID_FILE_OPEN_DIALOG: GUID = GUID::from_u128(0xd57c7288_d4ad_4768_be02_9d969532d960);
+    const IID_SHELL_ITEM_ARRAY: GUID = GUID::from_u128(0xb63ea76d_1f85_456f_a19c_48159efa858b);
+    const IID_SHELL_ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
+    let _ = (IID_SHELL_ITEM_ARRAY, IID_SHELL_ITEM);
+    const FOS_PICKFOLDERS: u32 = 0x0000_0020;
+    const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
+    const FOS_ALLOWMULTISELECT: u32 = 0x0000_0200;
+    const FOS_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+
+    type Vtbl = *const *const c_void;
+    unsafe fn vcall<T>(obj: *mut c_void, index: usize) -> T {
+        let vtbl = *(obj as *const Vtbl);
+        std::mem::transmute_copy(&*vtbl.add(index))
+    }
+    unsafe fn release(obj: *mut c_void) {
+        if !obj.is_null() {
+            let f: unsafe extern "system" fn(*mut c_void) -> u32 = vcall(obj, 2);
+            f(obj);
+        }
+    }
+
+    unsafe {
+        let init_hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let mut dialog: *mut c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_FILE_OPEN_DIALOG,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_FILE_OPEN_DIALOG,
+            &mut dialog,
+        );
+        if hr < 0 || dialog.is_null() {
+            if init_hr >= 0 {
+                CoUninitialize();
+            }
+            return Vec::new();
+        }
+        // IFileDialog::SetOptions vtable 9, SetTitle 17;
+        // IModalWindow::Show 3; IFileOpenDialog::GetResults 27.
+        let set_options: unsafe extern "system" fn(*mut c_void, u32) -> i32 = vcall(dialog, 9);
+        let mut options = FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if multiple {
+            options |= FOS_ALLOWMULTISELECT;
+        }
+        set_options(dialog, options);
+        let title = wide(if multiple {
+            "Open workspaces"
+        } else {
+            "Open workspace"
+        });
+        let set_title: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
+            vcall(dialog, 17);
+        set_title(dialog, title.as_ptr());
+        let show: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 = vcall(dialog, 3);
+        let mut paths = Vec::new();
+        if show(dialog, std::ptr::null_mut()) >= 0 {
+            let get_results: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                vcall(dialog, 27);
+            let mut results: *mut c_void = std::ptr::null_mut();
+            if get_results(dialog, &mut results) >= 0 && !results.is_null() {
+                // IShellItemArray::GetCount 7, GetItemAt 8.
+                let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                    vcall(results, 7);
+                let mut count = 0u32;
+                if get_count(results, &mut count) >= 0 {
+                    let get_item: unsafe extern "system" fn(
+                        *mut c_void,
+                        u32,
+                        *mut *mut c_void,
+                    ) -> i32 = vcall(results, 8);
+                    for i in 0..count {
+                        let mut item: *mut c_void = std::ptr::null_mut();
+                        if get_item(results, i, &mut item) >= 0 && !item.is_null() {
+                            // IShellItem::GetDisplayName vtable 5.
+                            let get_name: unsafe extern "system" fn(
+                                *mut c_void,
+                                u32,
+                                *mut *mut u16,
+                            )
+                                -> i32 = vcall(item, 5);
+                            let mut name: *mut u16 = std::ptr::null_mut();
+                            if get_name(item, SIGDN_FILESYSPATH, &mut name) >= 0 && !name.is_null()
+                            {
+                                let mut len = 0usize;
+                                while *name.add(len) != 0 {
+                                    len += 1;
+                                }
+                                let path =
+                                    String::from_utf16_lossy(std::slice::from_raw_parts(name, len));
+                                if !path.is_empty() {
+                                    paths.push(std::path::PathBuf::from(path));
+                                }
+                                CoTaskMemFree(name as *const c_void);
+                            }
+                            release(item);
+                        }
+                    }
+                }
+                release(results);
+            }
+        }
+        release(dialog);
+        if init_hr >= 0 {
+            CoUninitialize();
+        }
+        paths
+    }
+}
+
+#[cfg(not(windows))]
+pub fn open_folder_dialog(_multiple: bool) -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
 /// Dialog simpan file Windows. None = user batal.
 #[cfg(windows)]
 pub fn save_file_dialog(default_name: &str, filter_label: &str) -> Option<std::path::PathBuf> {

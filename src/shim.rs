@@ -859,9 +859,45 @@ pub fn build_shim(config: &ShimConfig) -> String {
     }},
     onClicked: __agySubscribe("nativeNotifications.onClicked")
   }});
+  // Dialog folder resmi preload: showOpenDialog -> Promise<string|undefined>,
+  // showOpenMultipleFolderDialog -> Promise<string[]>. Bukan objek
+  // Electron {{canceled,filePaths}}; bentuk lama membuat Add Folder
+  // Create Project jatuh ke attach-media dan folder kosong ditolak.
+  var __agyDialogSeq = 0;
+  var __agyDialogWaiters = {{}};
+  window.__agyDialogResult = function (id, paths) {{
+    var waiter = __agyDialogWaiters[id];
+    if (!waiter) {{ return; }}
+    delete __agyDialogWaiters[id];
+    var list = Array.isArray(paths) ? paths.filter(function (p) {{
+      return typeof p === "string" && p.length > 0;
+    }}) : [];
+    devlog("dialog", waiter.method + " hasil=" +
+      (list.length ? list.length + " folder" : "batal/kosong"));
+    waiter.resolve(waiter.multiple ? list : list[0]);
+  }};
+  function __agyOpenFolderDialog(method, multiple) {{
+    return new Promise(function (resolve) {{
+      var id = ++__agyDialogSeq;
+      __agyDialogWaiters[id] = {{ resolve: resolve, multiple: multiple, method: method }};
+      devlog("dialog", method + " dibuka (picker folder Windows host)");
+      ipc("dialog:open:" + id + ":" + (multiple ? "1" : "0"));
+      setTimeout(function () {{
+        if (__agyDialogWaiters[id]) {{
+          delete __agyDialogWaiters[id];
+          devlog("dialog", method + " timeout host; hasil batal");
+          resolve(multiple ? [] : undefined);
+        }}
+      }}, 10 * 60 * 1000);
+    }});
+  }}
   window.dialog = Object.freeze({{
-    showOpenDialog: __agyStub("dialog.showOpenDialog", {{ canceled: true, filePaths: [] }}),
-    showOpenMultipleFolderDialog: __agyStub("dialog.showOpenMultipleFolderDialog", {{ canceled: true, filePaths: [] }})
+    showOpenDialog: function () {{
+      return __agyOpenFolderDialog("dialog.showOpenDialog", false);
+    }},
+    showOpenMultipleFolderDialog: function () {{
+      return __agyOpenFolderDialog("dialog.showOpenMultipleFolderDialog", true);
+    }}
   }});
   window.logs = Object.freeze({{
     getElectronLogs: function () {{
@@ -1796,6 +1832,10 @@ mod tests {
         assert!(shim.contains("getState: function"));
         assert!(shim.contains("window.nativeNotifications"));
         assert!(shim.contains("window.dialog"));
+        assert!(shim.contains("__agyDialogResult"));
+        assert!(shim.contains("dialog:open:"));
+        assert!(shim.contains("waiter.multiple ? list : list[0]"));
+        assert!(!shim.contains("__agyStub(\"dialog.showOpenDialog\""));
         assert!(shim.contains("window.deepLink"));
         assert!(shim.contains("window.electronNative"));
         assert!(shim.contains("window.agyComputerPreview"));

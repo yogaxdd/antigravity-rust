@@ -132,6 +132,7 @@ enum UserEvent {
     ProvisionDownload,
     SnapshotToken(u64),
     WindowControl(String),
+    DialogOpen(u64, bool),
 }
 
 /// Origin core yang boleh dinavigasi top-level; diisi setelah probe
@@ -1716,6 +1717,14 @@ fn main() {
             } else if body == "openSettings:mic" {
                 host_log!("buka pengaturan privasi mikrofon Windows");
                 win::open_external("ms-settings:privacy-microphone");
+            } else if let Some(rest) = body.strip_prefix("dialog:open:") {
+                let mut parts = rest.split(':');
+                if let (Some(id), Some(multiple)) = (
+                    parts.next().and_then(|v| v.parse::<u64>().ok()),
+                    parts.next(),
+                ) {
+                    let _ = ipc_proxy.send_event(UserEvent::DialogOpen(id, multiple == "1"));
+                }
             } else if body == "retry:" {
                 let _ = ipc_proxy.send_event(UserEvent::Retry);
             } else if body == "switchAccount:" {
@@ -2338,6 +2347,29 @@ fn main() {
                         &log_path_text,
                     ));
                 }
+            }
+            Event::UserEvent(UserEvent::DialogOpen(id, multiple)) => {
+                let method = if multiple {
+                    "dialog.showOpenMultipleFolderDialog"
+                } else {
+                    "dialog.showOpenDialog"
+                };
+                let paths = win::open_folder_dialog(multiple);
+                host_log!(
+                    "dialog {method} hasil={} folder (isi folder tidak dibaca)",
+                    paths.len()
+                );
+                let json = format!(
+                    "[{}]",
+                    paths
+                        .iter()
+                        .map(|p| format!("\"{}\"", json_escape(&p.to_string_lossy())))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                let _ = webview.evaluate_script(&format!(
+                    "window.__agyDialogResult && window.__agyDialogResult({id}, {json})"
+                ));
             }
             Event::UserEvent(UserEvent::Retry) => {
                 host_log!("user menekan Coba lagi");
