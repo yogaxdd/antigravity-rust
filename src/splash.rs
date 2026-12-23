@@ -535,7 +535,7 @@ mod tests {
         assert!(html.contains("Akun &lt;Kedua&gt;"));
         assert!(html.contains("profile:delete:"));
         assert!(html.contains("Tambah akun"));
-        assert!(html.contains("eksperimental berisiko"));
+        assert!(html.contains("Tambah akun Google (auto OAuth)"));
         // Kartu akun: badge aktif/terakhir + status login + tombol.
         assert!(html.contains("Aktif"));
         assert!(html.contains("Terakhir dipakai"));
@@ -554,7 +554,7 @@ mod tests {
         assert!(html.contains("margin: auto"));
         assert!(html.contains(">Masuk</button>"));
         assert!(html.contains(">Switch</button>"));
-        assert!(html.contains("eksperimental berisiko"));
+        assert!(html.contains("Tambah akun Google (auto OAuth)"));
         // Default tidak punya tombol hapus: hanya satu tombol hapus.
         assert_eq!(html.matches("__agyHostPage.delProfile(").count(), 1);
         // Namespace anti-bentrok (bug LOQ v0.2.5): tidak ada deklarasi

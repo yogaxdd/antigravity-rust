@@ -468,6 +468,18 @@ fn proxy_loop(inner: Arc<Mutex<Inner>>, rx: Receiver<Control>) {
         // mati) supaya refresh Chrome sampai ke host; tanpa target
         // ikat port acak. Bila core masih memegang port, bind gagal
         // dan Chrome langsung ke core seperti biasa.
+        // Listener awal port acak wajib pindah mengikat port
+        // callback asal begitu target diketahui, supaya refresh
+        // Chrome ke port asal sampai ke host sesudah core mati.
+        {
+            let target = inner.lock().unwrap().target_port;
+            if let (Some(target), Some(bound)) = (target, listener.as_ref()) {
+                if bound.local_addr().map(|a| a.port()).ok() != Some(target) {
+                    listener = None;
+                    inner.lock().unwrap().listener_port = None;
+                }
+            }
+        }
         if listener.is_none() {
             let target = inner.lock().unwrap().target_port;
             let bind_port = target.unwrap_or(0);
