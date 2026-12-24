@@ -1,5 +1,19 @@
 # Changelog AgyHost
 
+## v0.4.14 — 24 Des 2026 (ZIP TEST, belum rilis)
+
+- **Tidak kelogout lagi sesudah End Task/restart**: akar bug vault
+  basi menimpa grant aktif yang lebih segar (core me-renew + rotasi
+  refresh token, host di-End Task sebelum snapshot; snapshot lama
+  cuma 2 menit sesudah core siap dan tidak ada saat tutup).
+  Sekarang snapshot grant lengkap berkala tiap 30 detik selama
+  signed-in + sebelum tutup/quit/relaunch/update; startup bila
+  grant aktif email sama lebih segar dari vault, grant aktif
+  di-snapshot ke vault dan store tidak ditimpa, spawn tanpa login.
+  Rollback pending startup akun yang sama tidak lagi membersihkan
+  sesi valid. Diagnostik startup di log host tanpa nilai token.
+- ZIP test saja, belum publish.
+
 ## v0.4.13 — 23 Des 2026 (ZIP TEST, belum rilis)
 
 - **Create Project Add Folder bisa lagi**: akar bug bridge dialog

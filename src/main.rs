@@ -1200,6 +1200,47 @@ impl HostState {
                     "Vault akun {target} tidak terikat email; import ulang JSON email+refresh_token yang valid."
                 ));
             }
+            // Grant aktif lebih segar dari vault (core rotasi
+            // refresh lalu host End Task sebelum snapshot): jangan
+            // timpa store valid dengan vault basi. Snapshot grant
+            // aktif ke vault, spawn tanpa injeksi ulang.
+            let active = credstore::read_active_grant(&home).ok().flatten();
+            host_log!(
+                "diagnostik startup akun {target}: vault-refresh={} vault-expiry={} aktif-email-fp={} aktif-expiry={} aktif-lebih-segar={}",
+                !grant.refresh_token.trim().is_empty(),
+                grant.expiry_epoch,
+                credstore::email_fingerprint(
+                    active.as_ref().map(|g| g.email.as_str()).unwrap_or("")
+                ),
+                active.as_ref().map(|g| g.expiry_epoch).unwrap_or(0),
+                active_grant_fresher(&grant, active.as_ref())
+            );
+            if active_grant_fresher(&grant, active.as_ref()) {
+                let active = active.unwrap();
+                let mut saved = vault::AccountVault::from_grant(&active);
+                if saved.project_id.is_empty() {
+                    saved.project_id = account.project_id.clone();
+                }
+                vault::save_account_vault(&vault_file, &saved, vault::dpapi_encrypt)?;
+                host_log!(
+                    "grant aktif akun {target} lebih segar dari vault; di-snapshot ke vault, store tidak ditimpa, spawn tanpa login"
+                );
+                self.awaiting_login = false;
+                self.awaiting_previous_email.clear();
+                self.awaiting_previous_slug.clear();
+                self.bound_email = active.email.clone();
+                self.pending_verify_email = active.email.clone();
+                self.current.email = active.email.clone();
+                self.store.set_email(&target, &active.email);
+                self.save_store();
+                self.ui_signed_in = false;
+                self.ui_login_screen = false;
+                self.login_screen_seen = false;
+                self.signed_in_email.clear();
+                self.pending_rollback =
+                    pending_rollback_for(&previous, &target, self.store.find(&previous).is_some());
+                return Ok(());
+            }
             // Access segar dipakai langsung; kedaluwarsa tanpa
             // secret ditulis wrapper expiry lampau dan core resmi
             // me-renew sendiri. Switch tidak mentok client_secret.
@@ -1294,16 +1335,34 @@ impl HostState {
         self.ui_login_screen = false;
         self.login_screen_seen = false;
         self.signed_in_email.clear();
-        self.pending_rollback = if !previous.is_empty() && self.store.find(&previous).is_some() {
-            Some(previous)
-        } else if !self.awaiting_previous_slug.is_empty()
-            && self.store.find(&self.awaiting_previous_slug).is_some()
-        {
-            Some(self.awaiting_previous_slug.clone())
-        } else {
-            None
-        };
+        self.pending_rollback =
+            pending_rollback_for(&previous, &target, self.store.find(&previous).is_some()).or_else(
+                || {
+                    pending_rollback_for(
+                        &self.awaiting_previous_slug.clone(),
+                        &target,
+                        self.store.find(&self.awaiting_previous_slug).is_some(),
+                    )
+                },
+            );
         Ok(())
+    }
+
+    /// Snapshot grant lengkap sebelum host/core ditutup (close,
+    /// tray quit, relaunch, update). End Task tidak bisa dicegah,
+    /// jadi snapshot berkala + grant aktif segar di startup yang
+    /// menjaga sesi; jalur tutup normal wajib snapshot dulu.
+    fn snapshot_before_exit(&mut self) {
+        if self.ui_signed_in && !self.awaiting_login && self.running.is_some() {
+            match self.snapshot_active_token(&self.current.slug.clone()) {
+                Ok(saved) => host_log!(
+                    "snapshot grant akun {} sebelum tutup: {}",
+                    self.current.slug,
+                    if saved { "tersimpan" } else { "dilewati" }
+                ),
+                Err(e) => host_log!("PERINGATAN: snapshot sebelum tutup gagal: {e}"),
+            }
+        }
     }
 
     fn stop_core(&mut self, allowed: &AllowedOrigin) {
@@ -1432,6 +1491,32 @@ fn switch_restart_allowed(restarts: u8) -> bool {
 /// signed-in generasi lama tidak boleh mereset loop guard.
 fn auth_event_current(event_generation: u64, current_generation: u64) -> bool {
     event_generation == current_generation && event_generation != 0
+}
+
+/// Startup/switch: grant aktif di store core bisa LEBIH SEGAR dari
+/// vault (core me-renew + rotasi refresh token, lalu host di-End
+/// Task sebelum snapshot). Menimpa store dengan vault basi = sesi
+/// valid berubah Welcome/logout. Email sama + expiry aktif >=
+/// vault + refresh beda/kosong di vault -> pakai grant aktif dan
+/// snapshot ke vault, jangan injeksi vault basi.
+fn active_grant_fresher(vault: &credstore::Grant, active: Option<&credstore::Grant>) -> bool {
+    let Some(active) = active else { return false };
+    !active.refresh_token.trim().is_empty()
+        && !active.email.is_empty()
+        && active.email.eq_ignore_ascii_case(&vault.email)
+        && active.expiry_epoch >= vault.expiry_epoch
+        && active.refresh_token != vault.refresh_token
+}
+
+/// Rollback pending hanya untuk switch antar akun berbeda.
+/// Startup akun yang sama (previous == target) tidak boleh
+/// rollback/stop core saat layar login tampil sesaat.
+fn pending_rollback_for(previous: &str, target: &str, previous_exists: bool) -> Option<String> {
+    if previous.is_empty() || previous == target || !previous_exists {
+        None
+    } else {
+        Some(previous.to_string())
+    }
 }
 
 fn main() {
@@ -2090,6 +2175,7 @@ fn main() {
                     window.set_visible(false);
                 } else {
                     host_log!("jendela ditutup user; mematikan core");
+                    state.snapshot_before_exit();
                     state.stop_core(&allowed);
                     drop(tray_icon.take());
                     *control_flow = ControlFlow::Exit;
@@ -2158,15 +2244,18 @@ fn main() {
                 // token yang baru ditulis core tersimpan ke vault.
                 {
                     let poll_proxy = proxy.clone();
-                    std::thread::spawn(move || {
-                        for _ in 0..24 {
-                            std::thread::sleep(Duration::from_secs(5));
-                            if poll_proxy
-                                .send_event(UserEvent::SnapshotToken(generation))
-                                .is_err()
-                            {
-                                break;
-                            }
+                    std::thread::spawn(move || loop {
+                        // Berkala selamanya selama generation ini:
+                        // core bisa rotasi refresh token kapan pun;
+                        // snapshot 2 menit saja bikin vault basi dan
+                        // End Task sesudahnya = logout. Handler
+                        // membuang event generation lama.
+                        std::thread::sleep(Duration::from_secs(30));
+                        if poll_proxy
+                            .send_event(UserEvent::SnapshotToken(generation))
+                            .is_err()
+                        {
+                            break;
                         }
                     });
                 }
@@ -2390,8 +2479,8 @@ fn main() {
                     host_log!("ganti akun dibatalkan user (login belum selesai)");
                     return;
                 }
+                state.snapshot_before_exit();
                 state.stop_core(&allowed);
-                let _ = state.snapshot_active_token(&state.current.slug.clone());
                 state.reconcile_account_cards();
                 state.generation += 1;
                 let _ = webview.load_html(&picker_html_state(&state,
@@ -3447,6 +3536,7 @@ fn main() {
             }
             Event::UserEvent(UserEvent::UpdateReady(exe)) => {
                 host_log!("update terpasang; restart ke exe baru: {}", exe.display());
+                state.snapshot_before_exit();
                 state.stop_core(&allowed);
                 drop(tray_icon.take());
                 // Lepas mutex single-instance untuk proses baru.
@@ -3523,12 +3613,14 @@ fn main() {
                         if state.close_to_tray && tray_icon.is_some() {
                             window.set_visible(false);
                         } else {
+                            state.snapshot_before_exit();
                             state.stop_core(&allowed);
                             drop(tray_icon.take());
                             *control_flow = ControlFlow::Exit;
                         }
                     }
                     "relaunch" => {
+                        state.snapshot_before_exit();
                         state.stop_core(&allowed);
                         // Lepas mutex single-instance supaya instance
                         // baru tidak mengira kita masih jalan.
@@ -3692,6 +3784,7 @@ fn main() {
                 }
                 tray::TrayAction::Quit => {
                     host_log!("keluar dari tray; mematikan core bersih");
+                    state.snapshot_before_exit();
                     state.stop_core(&allowed);
                     drop(tray_icon.take());
                     *control_flow = ControlFlow::Exit;
@@ -3886,5 +3979,45 @@ mod tests {
             "kedua@example.com"
         ));
         assert!(!fresh_login_email_allowed("utama@example.com", &[], ""));
+    }
+
+    #[test]
+    fn startup_grant_aktif_segar_tidak_ditimpa_vault_basi() {
+        let vault = credstore::Grant {
+            email: "a@example.com".into(),
+            access_token: String::new(),
+            refresh_token: "refresh-lama".into(),
+            id_token: None,
+            expiry_epoch: 100,
+            project_id: None,
+        };
+        let mut active = vault.clone();
+        active.refresh_token = "refresh-baru-rotasi".into();
+        active.expiry_epoch = 200;
+        // Kill/restart persist: grant aktif hasil rotasi core menang.
+        assert!(active_grant_fresher(&vault, Some(&active)));
+        // Refresh sama = vault cukup, injeksi normal.
+        let same = vault.clone();
+        assert!(!active_grant_fresher(&vault, Some(&same)));
+        // Email beda = akun lain di store, vault tujuan menang.
+        let mut other = active.clone();
+        other.email = "b@example.com".into();
+        assert!(!active_grant_fresher(&vault, Some(&other)));
+        // Aktif lebih tua dari vault = vault menang.
+        let mut older = active.clone();
+        older.expiry_epoch = 50;
+        assert!(!active_grant_fresher(&vault, Some(&older)));
+        assert!(!active_grant_fresher(&vault, None));
+    }
+
+    #[test]
+    fn pending_rollback_startup_akun_sama_kosong() {
+        assert_eq!(pending_rollback_for("default", "default", true), None);
+        assert_eq!(
+            pending_rollback_for("default", "akun-2", true).as_deref(),
+            Some("default")
+        );
+        assert_eq!(pending_rollback_for("", "akun-2", true), None);
+        assert_eq!(pending_rollback_for("default", "akun-2", false), None);
     }
 }
